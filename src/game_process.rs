@@ -200,12 +200,10 @@ fn read_steam_registry_path() -> Option<PathBuf> {
             )
         };
 
-        if status == 0 {
-            let len_chars = (buf_bytes as usize / 2).saturating_sub(1);
-            let val = String::from_utf16_lossy(&buf[..len_chars]).trim().to_string();
-            if !val.is_empty() {
-                return Some(PathBuf::from(val));
-            }
+        if status == 0
+            && let Some(val) = decode_wide_registry_string(&buf, buf_bytes)
+        {
+            return Some(PathBuf::from(val));
         }
         None
     };
@@ -283,9 +281,32 @@ pub fn resolve_steam_game_folder(app_id: u32) -> Option<PathBuf> {
     }
 }
 
+fn decode_wide_registry_string(buf: &[u16], byte_len: u32) -> Option<String> {
+    let len_chars = (byte_len as usize / std::mem::size_of::<u16>()).min(buf.len());
+    let val = String::from_utf16_lossy(&buf[..len_chars])
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    (!val.is_empty()).then_some(val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_decode_wide_registry_string() {
+        let with_null = [b'C' as u16, b':' as u16, 0, 0];
+        assert_eq!(decode_wide_registry_string(&with_null, 6), Some("C:".to_string()));
+        assert_eq!(decode_wide_registry_string(&with_null, 8), Some("C:".to_string()));
+
+        let without_null = [b'C' as u16, b':' as u16];
+        assert_eq!(decode_wide_registry_string(&without_null, 4), Some("C:".to_string()));
+
+        let only_nulls = [0u16; 4];
+        assert_eq!(decode_wide_registry_string(&only_nulls, 8), None);
+        assert_eq!(decode_wide_registry_string(&without_null, 999), Some("C:".to_string()));
+    }
 
     #[test]
     fn test_normalize_path() {

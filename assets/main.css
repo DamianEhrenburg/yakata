@@ -1,4 +1,6 @@
 :root {
+  color-scheme: dark;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
   --bg: rgba(11, 12, 16, 1);
   --bg-app-overlay: rgba(11, 12, 16, 0.65);
 
@@ -88,25 +90,30 @@
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 
-*::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
 
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
 
-*::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border-radius: 4px;
-}
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
 
-*::-webkit-scrollbar-thumb:hover {
-  background: var(--accent);
+  *::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 4px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--accent);
+  }
 }
 
 @font-face {
@@ -148,8 +155,7 @@ html,
 body {
   height: 100%;
   overflow: hidden;
-  background-color: #0b0c10 !important;
-  color-scheme: dark;
+  background-color: var(--bg);
 }
 
 button,
@@ -858,9 +864,7 @@ img {
 }
 
 .add-vn-panel,
-.library-section,
-.detail-panel,
-.empty-detail-panel {
+.library-section {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--panel);
@@ -1470,7 +1474,6 @@ img {
 
 .detail-panel,
 .empty-detail-panel {
-  padding: var(--space-5);
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -1481,11 +1484,14 @@ img {
   box-shadow: 0 24px 80px var(--shadow-detail);
 }
 
+.empty-detail-panel {
+  padding: var(--space-5);
+}
+
 .detail-panel {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 0;
-  overflow: hidden;
   padding: 0;
 }
 
@@ -1589,7 +1595,7 @@ img {
   height: 44px;
 }
 
-.detail-tab-content button:not(.section-action-btn):not(.tag-add-button):not(.tag-chip):not(.notes-edit-button):not(.session-add-button):not(.session-delete-button):not(.route-delete-button):not(.cover-action-button) {
+.detail-tab-content button:not(.section-action-btn):not(.tag-add-button):not(.tag-chip):not(.session-delete-button):not(.route-delete-button):not(.cover-action-button) {
   min-height: 44px;
 }
 
@@ -1787,18 +1793,11 @@ select option {
 }
 
 .detail-panel h2,
-.detail-description,
 .detail-panel li,
 .detail-panel label,
 .vn-card h3 {
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-
-.detail-description {
-  max-height: 180px;
-  overflow-y: auto;
-  color: var(--text);
 }
 
 .delete-button {
@@ -2152,88 +2151,6 @@ select option {
   border-radius: var(--radius-md);
   background: var(--bg-panel);
   padding: 14px;
-}
-
-.detail-panel .desc-edit-button {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: var(--edit-action-size);
-  min-width: var(--edit-action-size);
-  max-width: var(--edit-action-size);
-  height: var(--edit-action-size);
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg-floating-control);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1;
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    opacity 0.16s ease,
-    background 0.16s ease,
-    color 0.16s ease,
-    border-color 0.16s ease;
-}
-
-/* Notes edit button: inline square-rounded button right after text, matching tag-add-button */
-.detail-panel .notes-edit-button {
-  order: 2;
-  position: static;
-  width: 26px !important;
-  min-width: 26px !important;
-  max-width: 26px !important;
-  height: 26px !important;
-  min-height: 26px !important;
-  max-height: 26px !important;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1;
-  opacity: 1;
-  pointer-events: auto;
-  cursor: pointer;
-  transition:
-    opacity 0.16s ease,
-    color 0.16s ease,
-    border-color 0.16s ease,
-    background 0.16s ease;
-}
-
-.desc-box.editing .desc-edit-button,
-.notes-box.editing .notes-edit-button {
-  display: none;
-}
-
-.desc-box:hover .desc-edit-button,
-.desc-edit-button:focus {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.notes-box:hover .notes-edit-button,
-.notes-edit-button:focus,
-.detail-panel .notes-edit-button:hover {
-  opacity: 1;
-  color: var(--text);
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.detail-panel .desc-edit-button:hover,
-.detail-panel .notes-edit-button:hover {
-  color: var(--text);
-  border-color: var(--accent);
-  background: var(--accent-soft);
 }
 
 .detail-desc {
@@ -2892,16 +2809,6 @@ select option {
   color: var(--muted);
 }
 
-.tracker-select {
-  width: 100%;
-  height: 40px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  border: 1px solid var(--line);
-  color: var(--text);
-}
-
 .vndb-link-button {
   width: 100%;
   display: flex;
@@ -3171,82 +3078,6 @@ label.checkbox-row {
   font-size: 0.78rem;
   color: var(--muted-2);
   margin-top: 2px;
-}
-
-/* History tab session addition & deletion */
-.history-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--line);
-  margin-bottom: var(--space-2);
-}
-
-.history-header-row h3 {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.4;
-  letter-spacing: 0;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.history-header-row .tag-add-button {
-  width: 26px !important;
-  min-width: 26px !important;
-  max-width: 26px !important;
-  height: 26px !important;
-  min-height: 26px !important;
-  max-height: 26px !important;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--bg-input);
-  color: var(--text);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: all 0.15s ease;
-}
-
-.history-header-row .tag-add-button:hover {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: #fff;
-}
-
-.session-add-button {
-  width: 26px !important;
-  min-width: 26px !important;
-  max-width: 26px !important;
-  height: 26px !important;
-  min-height: 26px !important;
-  max-height: 26px !important;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--bg-input);
-  color: var(--text);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: all 0.15s ease;
-}
-
-.session-add-button:hover {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: #fff;
 }
 
 .add-session-form {

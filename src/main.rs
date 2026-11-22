@@ -35,18 +35,48 @@ use views::{
 use chrono::Utc;
 use dioxus::desktop::{
     Config, WindowBuilder, icon_from_memory,
-    tao::{dpi::LogicalSize, window::ResizeDirection},
+    tao::{
+        dpi::LogicalSize,
+        event::{Event, WindowEvent},
+        window::ResizeDirection,
+    },
 };
 use dioxus::prelude::*;
+use std::sync::{OnceLock, mpsc};
 use std::thread;
 
 const MAIN_CSS: Asset = asset!("/assets/main.css");
 const BG_IMAGE: Asset = asset!("/assets/yakata_bg.jpg");
 const LOGO_IMAGE: Asset = asset!("/assets/yakatalogo.png");
+static SAVE_JOB_TX: OnceLock<mpsc::Sender<SaveJob>> = OnceLock::new();
+
+fn flush_save_jobs_on(tx: &mpsc::Sender<SaveJob>) {
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    if tx.send(SaveJob::Flush(done_tx)).is_ok() {
+        let _ = done_rx.recv_timeout(std::time::Duration::from_secs(2));
+    }
+}
+
+fn flush_save_jobs() {
+    if let Some(tx) = SAVE_JOB_TX.get() {
+        flush_save_jobs_on(tx);
+    }
+}
 
 fn main() {
     let config = Config::new()
-        .with_custom_head(r#"<meta name="color-scheme" content="dark"><link rel="stylesheet" href="/assets/main.css"><style>html,body{background-color:#0b0c10 !important;margin:0;}.logo-image{max-width:140px;height:auto;}.app-frame{visibility:hidden;}</style>"#.to_string())
+        .with_custom_head(r#"<meta name="color-scheme" content="dark"><style>html,body{background-color:#0b0c10;margin:0;}.logo-image{max-width:140px;height:auto;}.app-frame{visibility:hidden;}</style>"#.to_string())
+        .with_custom_event_handler(|event, _| {
+            if matches!(
+                event,
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                }
+            ) {
+                flush_save_jobs();
+            }
+        })
         .with_window(
         WindowBuilder::new()
             .with_title("Yakata")
@@ -98,6 +128,7 @@ enum SaveJob {
         error_message: String,
     },
     Settings(AppSettings),
+    Flush(mpsc::SyncSender<()>),
 }
 
 #[component]
@@ -185,8 +216,9 @@ fn App() -> Element {
     let save_tx = use_hook(|| {
         provide_context(notification);
 
-        let (job_tx, job_rx) = std::sync::mpsc::channel::<SaveJob>();
+        let (job_tx, job_rx) = mpsc::channel::<SaveJob>();
         let (err_tx, mut err_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let _ = SAVE_JOB_TX.set(job_tx.clone());
 
         std::thread::spawn(move || {
             while let Ok(job) = job_rx.recv() {
@@ -202,6 +234,9 @@ fn App() -> Element {
                             eprintln!("Could not save settings: {error}");
                             let _ = err_tx.send(format!("Could not save settings: {error}"));
                         }
+                    }
+                    SaveJob::Flush(done_tx) => {
+                        let _ = done_tx.send(());
                     }
                 }
             }
@@ -445,6 +480,7 @@ fn App() -> Element {
                     button {
                         class: "win-control-button close",
                         onclick: move |_| {
+                            flush_save_jobs();
                             close_win.close();
                         },
 
@@ -1809,4 +1845,41 @@ fn total_playtime_seconds(vn: &VisualNovel) -> u64 {
         .iter()
         .map(|session| session.duration_seconds)
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[test]
+    fn test_flush_save_jobs_waits_for_pending_jobs() {
+        let (tx, rx) = mpsc::channel::<SaveJob>();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_worker = Arc::clone(&finished);
+
+        let handle = std::thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                match job {
+                    SaveJob::Library { .. } | SaveJob::Settings(_) => {
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        finished_worker.store(true, Ordering::SeqCst);
+                    }
+                    SaveJob::Flush(done_tx) => {
+                        let _ = done_tx.send(());
+                    }
+                }
+            }
+        });
+
+        tx.send(SaveJob::Settings(AppSettings::default())).unwrap();
+        flush_save_jobs_on(&tx);
+        assert!(finished.load(Ordering::SeqCst));
+
+        drop(tx);
+        handle.join().unwrap();
+    }
 }

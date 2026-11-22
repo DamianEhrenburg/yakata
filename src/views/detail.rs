@@ -1,6 +1,6 @@
 use crate::models::{LaunchMode, NovelStatus, StoryRoute, VisualNovel};
 use crate::views::dropdown::{Dropdown, DropdownOption};
-use crate::views::library::{cover_source, is_vn_nsfw};
+use crate::views::library::{cover_source, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
 use dioxus::prelude::*;
@@ -112,6 +112,7 @@ pub fn DetailView(
     let mut add_session_hours = use_signal(|| "0".to_string());
     let mut add_session_minutes = use_signal(|| "30".to_string());
     let mut add_session_note = use_signal(String::new);
+    let cover_failed_src = use_signal(|| None::<String>);
     let total_playtime_seconds: u64 = vn
         .play_sessions
         .iter()
@@ -130,23 +131,19 @@ pub fn DetailView(
             div { class: "detail-header",
                 h2 { "{vn.title}" }
                 div { class: "detail-cover-frame",
-                    if let Some(cover_src) = cover_source(vn.clone()) {
-                        {
-                            let cover_class = if blur_nsfw && is_vn_nsfw(&vn) {
-                                "detail-cover nsfw-blur"
-                            } else {
-                                "detail-cover"
-                            };
-                            rsx! {
-                                img {
-                                    class: "{cover_class}",
-                                    src: "{cover_src}",
-                                    alt: "Cover art for {vn.title}",
-                                }
-                            }
-                        }
-                    } else {
-                        div { class: "detail-cover-placeholder", "No cover" }
+                    {
+                        let cover_class = if blur_nsfw && vn.effective_nsfw() {
+                            "detail-cover nsfw-blur"
+                        } else {
+                            "detail-cover"
+                        };
+                        render_cover(
+                            cover_source(vn.clone()),
+                            cover_failed_src,
+                            cover_class,
+                            "detail-cover-placeholder",
+                            format!("Cover art for {}", vn.title),
+                        )
                     }
                     button {
                         class: "cover-action-button cover-edit-button",
@@ -1096,12 +1093,18 @@ fn format_started_at(started_at: String) -> String {
 }
 
 fn format_playtime(total_seconds: u64) -> String {
-    let hours = total_seconds as f64 / 3600.0;
-    if hours < 1.0 {
-        let minutes = total_seconds / 60;
-        format!("{minutes} min")
-    } else {
-        format!("{hours:.1} hrs")
+    if total_seconds == 0 {
+        return "0m".to_string();
+    }
+    if total_seconds < 60 {
+        return format!("{total_seconds}s");
+    }
+    let hours = total_seconds / 3600;
+    let minutes = (total_seconds % 3600) / 60;
+    match (hours, minutes) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
     }
 }
 
@@ -1258,5 +1261,20 @@ fn RouteItem(
                 "✕"
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_playtime;
+
+    #[test]
+    fn test_format_playtime_matches_session_units() {
+        assert_eq!(format_playtime(0), "0m");
+        assert_eq!(format_playtime(45), "45s");
+        assert_eq!(format_playtime(60), "1m");
+        assert_eq!(format_playtime(150), "2m");
+        assert_eq!(format_playtime(3600), "1h");
+        assert_eq!(format_playtime(3 * 3600 + 21 * 60), "3h 21m");
     }
 }

@@ -102,35 +102,54 @@ pub fn LibraryView(
     }
 }
 
-#[component]
-fn VnCover(vn: VisualNovel, blur: bool) -> Element {
-    let mut image_failed = use_signal(|| false);
-    let has_failed = *image_failed.read();
-
-    let title = vn.title.clone();
-    let cover_src = cover_source(vn);
-    let cover_class = if blur { "vn-cover nsfw-blur" } else { "vn-cover" };
+pub(crate) fn render_cover(
+    src: Option<String>,
+    mut failed_src: Signal<Option<String>>,
+    img_class: &'static str,
+    placeholder_class: &'static str,
+    alt: String,
+) -> Element {
+    let has_failed = src
+        .as_ref()
+        .is_some_and(|current| failed_src.read().as_ref() == Some(current));
 
     rsx! {
         if has_failed {
-            div { class: "vn-cover-placeholder", "No cover" }
-        } else if let Some(src) = cover_src {
-            img {
-                class: "{cover_class}",
-                src: "{src}",
-                alt: "Cover art for {title}",
-                onerror: move |_| {
-                    image_failed.set(true);
-                },
+            div { class: "{placeholder_class}", "No cover" }
+        } else if let Some(img_src) = src {
+            {
+                let src_for_error = img_src.clone();
+                rsx! {
+                    img {
+                        class: "{img_class}",
+                        src: "{img_src}",
+                        alt: "{alt}",
+                        onerror: move |_| {
+                            failed_src.set(Some(src_for_error.clone()));
+                        },
+                    }
+                }
             }
         } else {
-            div { class: "vn-cover-placeholder", "No cover" }
+            div { class: "{placeholder_class}", "No cover" }
         }
     }
 }
 
-pub fn is_vn_nsfw(vn: &VisualNovel) -> bool {
-    vn.effective_nsfw()
+#[component]
+fn VnCover(vn: VisualNovel, blur: bool) -> Element {
+    let failed_src = use_signal(|| None::<String>);
+    let title = vn.title.clone();
+    let cover_src = cover_source(vn);
+    let cover_class = if blur { "vn-cover nsfw-blur" } else { "vn-cover" };
+
+    render_cover(
+        cover_src,
+        failed_src,
+        cover_class,
+        "vn-cover-placeholder",
+        format!("Cover art for {title}"),
+    )
 }
 
 pub fn cover_source(vn: VisualNovel) -> Option<String> {
