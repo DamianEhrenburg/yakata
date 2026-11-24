@@ -783,6 +783,7 @@ fn App() -> Element {
                                                         status: new_vn.status,
                                                         rating: new_vn.rating,
                                                         vndb_id: new_vn.vndb_id,
+                                                        released: new_vn.released,
                                                         game_folder: None,
                                                         run_with_locale_emulator: new_vn.run_with_locale_emulator,
                                                         is_nsfw: new_vn.is_nsfw,
@@ -1024,23 +1025,7 @@ fn App() -> Element {
                                                 }
                                             };
 
-                                            let game_folder = vn
-                                                .executable_path
-                                                .as_deref()
-                                                .and_then(|p| game_process::game_folder_for(vn.game_folder.as_deref(), p))
-                                                .or_else(|| {
-                                                    vn.game_folder
-                                                        .as_deref()
-                                                        .filter(|f| !f.trim().is_empty())
-                                                        .map(std::path::PathBuf::from)
-                                                })
-                                                .or_else(|| {
-                                                    if vn.launch_mode == LaunchMode::Steam {
-                                                        vn.steam_app_id.and_then(game_process::resolve_steam_game_folder)
-                                                    } else {
-                                                        None
-                                                    }
-                                                });
+                                            let game_folder = game_process::resolve_vn_folder(&vn);
 
                                             let executable_path = vn.executable_path.clone().unwrap_or_default();
                                             let is_steam = vn.launch_mode == LaunchMode::Steam;

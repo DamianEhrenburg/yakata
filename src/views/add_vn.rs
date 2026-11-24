@@ -11,6 +11,7 @@ pub struct NewVN {
     pub description: Option<String>,
     pub tags: Vec<String>,
     pub vndb_id: Option<String>,
+    pub released: Option<String>,
     pub status: Option<NovelStatus>,
     pub rating: Option<u8>,
     pub is_nsfw: bool,
@@ -50,6 +51,7 @@ pub fn AddVnForm(
     let mut search_message = use_signal(String::new);
     let mut title_has_error = use_signal(|| false);
     let mut loaded_result_id = use_signal(|| None::<String>);
+    let mut loaded_released = use_signal(|| None::<String>);
     let search_request_id = use_signal(|| 0u64);
     let message_text = search_message.read().clone();
     let results_to_show = search_results.read().clone();
@@ -372,6 +374,7 @@ pub fn AddVnForm(
                                     },
                                     tags: parse_tags(tags_text.read().clone()),
                                     vndb_id: loaded_result_id.read().clone(),
+                                    released: loaded_released.read().clone(),
                                     status: *selected_status.read(),
                                     rating: *selected_rating.read(),
                                     is_nsfw: *loaded_is_nsfw.read(),
@@ -389,6 +392,7 @@ pub fn AddVnForm(
                             cover_path.set(None);
                             cover_url.set(None);
                             loaded_result_id.set(None);
+                            loaded_released.set(None);
                             loaded_is_nsfw.set(false);
                             executable_path.set(None);
                             run_with_locale_emulator.set(false);
@@ -546,6 +550,7 @@ pub fn AddVnForm(
                                         let result_description = result_description.clone();
                                         let result_cover_url = result_cover_url.clone();
                                         let result_id = result_id.clone();
+                                        let result_released = result.released.clone();
                                         let tags = result.tags.clone();
                                         move |_| {
                                             if is_already_added {
@@ -562,7 +567,8 @@ pub fn AddVnForm(
                                                 tags_text.set(top_tags.join(", "));
                                             }
 
-                                            loaded_is_nsfw.set(is_nsfw);
+                                            loaded_is_nsfw.set(is_sexual || is_nsfw);
+                                            loaded_released.set(result_released.clone());
                                             loaded_result_id.set(Some(result_id.clone()));
                                             search_message.set(format!("Loaded {}.", result_title));
                                         }

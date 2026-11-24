@@ -1,3 +1,4 @@
+use crate::models::{LaunchMode, VisualNovel};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -174,6 +175,25 @@ pub fn game_folder_for(game_folder: Option<&str>, executable_path: &str) -> Opti
         .map(PathBuf::from)
         .or_else(|| Path::new(executable_path).parent().map(Path::to_path_buf))
         .filter(|folder| !folder.as_os_str().is_empty())
+}
+
+pub fn resolve_vn_folder(vn: &VisualNovel) -> Option<PathBuf> {
+    vn.executable_path
+        .as_deref()
+        .and_then(|p| game_folder_for(vn.game_folder.as_deref(), p))
+        .or_else(|| {
+            vn.game_folder
+                .as_deref()
+                .filter(|f| !f.trim().is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            if vn.launch_mode == LaunchMode::Steam {
+                vn.steam_app_id.and_then(resolve_steam_game_folder)
+            } else {
+                None
+            }
+        })
 }
 
 #[cfg(target_os = "windows")]

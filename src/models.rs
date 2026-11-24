@@ -112,6 +112,8 @@ pub struct VisualNovel {
     #[serde(default)]
     pub vndb_id: Option<String>,
     #[serde(default)]
+    pub released: Option<String>,
+    #[serde(default)]
     pub run_with_locale_emulator: bool,
     #[serde(default)]
     pub is_nsfw: bool,
@@ -167,6 +169,7 @@ impl Default for VisualNovel {
             status: None,
             rating: None,
             vndb_id: None,
+            released: None,
             run_with_locale_emulator: false,
             is_nsfw: false,
         }
@@ -313,6 +316,21 @@ mod tests {
         assert!(!settings.filter_favourites_only);
         assert!(settings.filter_status.is_none());
         assert!(settings.library_sort_descending);
+    }
+
+    #[test]
+    fn test_backwards_compatibility_vn_without_released() {
+        let old_json = r#"{
+            "id": 1,
+            "title": "Legacy VN",
+            "cover_url": null,
+            "description": null,
+            "notes": "",
+            "routes": [],
+            "play_sessions": []
+        }"#;
+        let vn: VisualNovel = serde_json::from_str(old_json).expect("Failed to deserialize legacy VN");
+        assert_eq!(vn.released, None);
     }
 
     #[test]
