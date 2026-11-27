@@ -1,4 +1,4 @@
-use crate::models::{LaunchMode, NovelStatus, StoryRoute, VisualNovel};
+use crate::models::{LaunchMode, NovelStatus, PlaySession, StoryRoute, VisualNovel};
 use crate::views::dropdown::{Dropdown, DropdownOption};
 use crate::views::library::{cover_source, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
@@ -17,11 +17,16 @@ enum DetailTab {
 #[component]
 pub fn DetailView(
     vn: VisualNovel,
+    is_running: bool,
+    active_tag_filter: Option<String>,
     blur_nsfw: bool,
     wine_runners: Vec<WineRunner>,
     proton_runners: Vec<ProtonRunner>,
     steam_prefixes: Vec<SteamPrefix>,
     steam_launch_option: String,
+    on_toggle_favourite: EventHandler<u64>,
+    on_tag_click: EventHandler<String>,
+    on_open_folder: EventHandler<u64>,
     on_notes_change: EventHandler<(u64, String)>,
     on_route_add: EventHandler<(u64, String)>,
     on_route_toggle: EventHandler<(u64, String)>,
@@ -102,8 +107,10 @@ pub fn DetailView(
     let mut new_tag_text = use_signal(String::new);
     let new_tag_value = new_tag_text.read().clone();
     let mut delete_is_confirming = use_signal(|| false);
+    let mut tags_editing = use_signal(|| false);
     let mut tag_editor_is_open = use_signal(|| false);
     let tag_editor_open = *tag_editor_is_open.read();
+    let mut more_menu_open = use_signal(|| false);
     let mut active_tab = use_signal(|| DetailTab::Info);
     let selected_tab = active_tab.read().clone();
     let mut launch_settings_are_open = use_signal(|| false);
@@ -119,6 +126,15 @@ pub fn DetailView(
         .map(|session| session.duration_seconds)
         .sum();
     let total_playtime_text = format_playtime(total_playtime_seconds);
+    let release_year = extract_release_year(vn.released.as_deref()).map(str::to_string);
+    let last_played = latest_played_date(&vn.play_sessions);
+    let cover_src = cover_source(vn.clone());
+    let vndb_url = if let Some(ref vid) = vn.vndb_id {
+        format!("https://vndb.org/{vid}")
+    } else {
+        let clean_title = crate::system::percent_encode(&vn.title);
+        format!("https://vndb.org/v/all?sq={clean_title}")
+    };
     let saved_desc_for_mouse = saved_description.clone();
     let saved_desc_for_click = saved_description.clone();
     let saved_notes_for_mouse = saved_notes.clone();
@@ -127,52 +143,86 @@ pub fn DetailView(
     let existing_routes_for_click = vn.routes.clone();
     rsx! {
         section { class: "detail-panel",
-
-            div { class: "detail-header",
-                h2 { "{vn.title}" }
-                div { class: "detail-cover-frame",
-                    {
-                        let cover_class = if blur_nsfw && vn.effective_nsfw() {
-                            "detail-cover nsfw-blur"
-                        } else {
-                            "detail-cover"
-                        };
-                        render_cover(
-                            cover_source(vn.clone()),
-                            cover_failed_src,
-                            cover_class,
-                            "detail-cover-placeholder",
-                            format!("Cover art for {}", vn.title),
-                        )
+            div { class: "detail-scroll",
+                div { class: "detail-cover-stage",
+                    div { class: "detail-cover-frame",
+                        {
+                            let cover_class = if blur_nsfw && vn.effective_nsfw() {
+                                "detail-cover nsfw-blur"
+                            } else {
+                                "detail-cover"
+                            };
+                            render_cover(
+                                cover_src,
+                                cover_failed_src,
+                                cover_class,
+                                "detail-cover-placeholder",
+                                format!("Cover art for {}", vn.title),
+                            )
+                        }
                     }
-                    button {
-                        class: "cover-action-button cover-edit-button",
-                        title: "Change cover image",
-                        onclick: move |_| {
-                            let picked_file = FileDialog::new()
-                                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                                .pick_file();
-                            if let Some(path) = picked_file {
-                                on_cover_path_change.call((vn.id, path.to_string_lossy().to_string()));
-                            }
-                        },
-                        "✎"
-                    }
-                    if vn.cover_url.is_some() {
+                    div { class: "detail-cover-actions",
                         button {
-                            class: "cover-action-button cover-refresh-button",
-                            title: "Refresh cover from VNDB",
-                            onclick: move |_| {
-                                on_cover_refresh.call(vn.id);
+                            class: if vn.is_favourite {
+                                "cover-action-button cover-fav-button active"
+                            } else {
+                                "cover-action-button cover-fav-button"
                             },
-                            "↻"
+                            r#type: "button",
+                            title: if vn.is_favourite { "Remove from favourites" } else { "Add to favourites" },
+                            aria_label: if vn.is_favourite { "Remove from favourites" } else { "Add to favourites" },
+                            onclick: move |_| {
+                                on_toggle_favourite.call(vn.id);
+                            },
+                            if vn.is_favourite { "★" } else { "☆" }
+                        }
+                        button {
+                            class: "cover-action-button cover-edit-button",
+                            r#type: "button",
+                            title: "Change cover image",
+                            aria_label: "Change cover image",
+                            onclick: move |_| {
+                                let picked_file = FileDialog::new()
+                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                                    .pick_file();
+                                if let Some(path) = picked_file {
+                                    on_cover_path_change.call((vn.id, path.to_string_lossy().to_string()));
+                                }
+                            },
+                            "✎"
                         }
                     }
                 }
 
-                div { class: "detail-tabs",
-                    button {
-                        class: if selected_tab == DetailTab::Info { "detail-tab active" } else { "detail-tab" },
+                div { class: "detail-sheet",
+                    div { class: "detail-title-bar",
+                        div { class: "detail-title-main",
+                            h2 { "{vn.title}" }
+                            div { class: "detail-meta-line",
+                                if let Some(ref year) = release_year {
+                                    span { class: "detail-meta-item", "{year}" }
+                                }
+                                span { class: "detail-meta-item", "{total_playtime_text}" }
+                                if let Some(ref last_played_text) = last_played {
+                                    span { class: "detail-meta-item", "{last_played_text}" }
+                                }
+                            }
+                        }
+                        button {
+                            class: "vndb-compact-button",
+                            r#type: "button",
+                            title: "Open on VNDB",
+                            onclick: move |_| {
+                                let _ = crate::system::open_url(&vndb_url);
+                            },
+                            "VNDB"
+                        }
+                    }
+
+                    div { class: "detail-tabs-wrap",
+                        div { class: "detail-tabs",
+                            button {
+                                class: if selected_tab == DetailTab::Info { "detail-tab active" } else { "detail-tab" },
                         onclick: move |_| {
                             active_tab.set(DetailTab::Info);
                         },
@@ -202,161 +252,183 @@ pub fn DetailView(
                 }
 
             }
-            div { class: "detail-tab-content",
-                if selected_tab == DetailTab::Info {
-                    div { class: "detail-tracker-row",
-                        div { class: "detail-tracker-field",
-                            label { "Status" }
-                            Dropdown {
-                                options: {
-                                    let mut opts = vec![DropdownOption::new("none", "No status")];
-                                    opts.extend(NovelStatus::all().iter().map(|s| DropdownOption::new(s.key(), s.as_str())));
-                                    opts
-                                },
-                                selected_value: vn.status.map(|s| s.key()).unwrap_or("none").to_string(),
-                                on_select: move |val: String| {
-                                    on_status_change.call((vn.id, NovelStatus::from_key(&val)));
-                                },
-                            }
-                        }
-                        div { class: "detail-tracker-field",
-                            label { "Score" }
-                            Dropdown {
-                                options: vec![
-                                    DropdownOption::new("none", "No score"),
-                                    DropdownOption::with_sublabel("10", "★ 10", "Masterpiece"),
-                                    DropdownOption::with_sublabel("9", "★ 9", "Great"),
-                                    DropdownOption::with_sublabel("8", "★ 8", "Very Good"),
-                                    DropdownOption::with_sublabel("7", "★ 7", "Good"),
-                                    DropdownOption::with_sublabel("6", "★ 6", "Fine"),
-                                    DropdownOption::with_sublabel("5", "★ 5", "Average"),
-                                    DropdownOption::with_sublabel("4", "★ 4", "Bad"),
-                                    DropdownOption::with_sublabel("3", "★ 3", "Very Bad"),
-                                    DropdownOption::with_sublabel("2", "★ 2", "Horrible"),
-                                    DropdownOption::with_sublabel("1", "★ 1", "Appalling"),
-                                ],
-                                selected_value: vn.rating.map(|r| r.to_string()).unwrap_or_else(|| "none".to_string()),
-                                on_select: move |val: String| {
-                                    let rating = if val == "none" {
-                                        None
-                                    } else {
-                                        val.parse::<u8>().ok()
-                                    };
-                                    on_rating_change.call((vn.id, rating));
-                                },
-                            }
-                        }
-                    }
-                    {
-                        let vndb_url = if let Some(ref vid) = vn.vndb_id {
-                            format!("https://vndb.org/{vid}")
-                        } else {
-                            let clean_title = crate::system::percent_encode(&vn.title);
-                            format!("https://vndb.org/v/all?sq={clean_title}")
-                        };
-                        rsx! {
-                            button {
-                                class: "vndb-link-button",
-                                onclick: move |_| {
-                                    let _ = crate::system::open_url(&vndb_url);
-                                },
-                                "Open on VNDB"
-                            }
-                        }
-                    }
-                    h3 { "Tags" }
-                    div { class: "tag-editor",
-                        div { class: "tag-chip-list",
-                            if vn.tags.is_empty() {
-                                span { class: "tag-editor-empty", "No tags yet." }
-                            }
-                            for tag in vn.tags.iter() {
-                                {
-                                    let tag_to_remove = tag.clone();
-                                    let vn_id = vn.id;
-                                    let current_tags = vn.tags.clone();
-                                    let on_tags_change_for_remove = on_tags_change;
-                                    rsx! {
-                                        button {
-                                            class: "tag-chip editable",
-                                            title: "Remove tag",
-                                            onclick: move |_| {
-                                                let mut next_tags = current_tags.clone();
-                                                next_tags.retain(|tag| tag != &tag_to_remove);
-                                                on_tags_change_for_remove.call((vn_id, next_tags));
-                                            },
-                                            span { class: "tag-chip-label", "{tag}" }
-                                            span { class: "tag-chip-remove", "✕" }
-                                        }
-                                    }
-                                }
-                            }
-                            if tag_editor_open {
-                                {
-                                    let tags_for_keydown = vn.tags.clone();
-                                    let vn_id = vn.id;
-                                    rsx! {
-                                        input {
-                                            class: "tag-editor-input inline",
-                                            value: "{new_tag_value}",
-                                            placeholder: "Tag name",
-                                            maxlength: "30",
-                                            autofocus: true,
-
-                                            oninput: move |event| {
-                                                let val = event.value();
-                                                if val.chars().count() <= 30 {
-                                                    new_tag_text.set(val);
-                                                }
-                                            },
-
-                                            onkeydown: move |event| {
-                                                let pressed_key = event.key().to_string();
-
-                                                if pressed_key == "Enter" {
-                                                    let typed_tag = new_tag_text.read().trim().to_string();
-
-                                                    if typed_tag.is_empty() || typed_tag.chars().count() > 30 {
-                                                        return;
-                                                    }
-
-                                                    let mut next_tags = tags_for_keydown.clone();
-                                                    let already_exists = next_tags
-                                                        .iter()
-                                                        .any(|tag| tag.eq_ignore_ascii_case(&typed_tag));
-
-                                                    if !already_exists {
-                                                        next_tags.push(typed_tag);
-                                                        on_tags_change.call((vn_id, next_tags));
-                                                    }
-
-                                                    new_tag_text.set(String::new());
-                                                    tag_editor_is_open.set(false);
-                                                } else if pressed_key == "Escape" {
-                                                    new_tag_text.set(String::new());
-                                                    tag_editor_is_open.set(false);
-                                                }
-                                            },
-
-                                            onblur: move |_| {
-                                                new_tag_text.set(String::new());
-                                                tag_editor_is_open.set(false);
-                                            },
-                                        }
-                                    }
-                                }
-                            } else {
-                                button {
-                                    class: "tag-add-button",
-                                    title: "Add tag",
-                                    onclick: move |_| {
-                                        tag_editor_is_open.set(true);
+                div { class: "detail-tab-content",
+                    if selected_tab == DetailTab::Info {
+                        div { class: "detail-tracker-row",
+                            div { class: "detail-tracker-field",
+                                label { "Status" }
+                                Dropdown {
+                                    options: {
+                                        let mut opts = vec![DropdownOption::new("none", "No status")];
+                                        opts.extend(NovelStatus::all().iter().map(|s| DropdownOption::new(s.key(), s.as_str())));
+                                        opts
                                     },
-                                    "+"
+                                    selected_value: vn.status.map(|s| s.key()).unwrap_or("none").to_string(),
+                                    on_select: move |val: String| {
+                                        on_status_change.call((vn.id, NovelStatus::from_key(&val)));
+                                    },
+                                }
+                            }
+                            div { class: "detail-tracker-field",
+                                label { "Score" }
+                                Dropdown {
+                                    options: vec![
+                                        DropdownOption::new("none", "No score"),
+                                        DropdownOption::with_sublabel("10", "★ 10", "Masterpiece"),
+                                        DropdownOption::with_sublabel("9", "★ 9", "Great"),
+                                        DropdownOption::with_sublabel("8", "★ 8", "Very Good"),
+                                        DropdownOption::with_sublabel("7", "★ 7", "Good"),
+                                        DropdownOption::with_sublabel("6", "★ 6", "Fine"),
+                                        DropdownOption::with_sublabel("5", "★ 5", "Average"),
+                                        DropdownOption::with_sublabel("4", "★ 4", "Bad"),
+                                        DropdownOption::with_sublabel("3", "★ 3", "Very Bad"),
+                                        DropdownOption::with_sublabel("2", "★ 2", "Horrible"),
+                                        DropdownOption::with_sublabel("1", "★ 1", "Appalling"),
+                                    ],
+                                    selected_value: vn.rating.map(|r| r.to_string()).unwrap_or_else(|| "none".to_string()),
+                                    on_select: move |val: String| {
+                                        let rating = if val == "none" {
+                                            None
+                                        } else {
+                                            val.parse::<u8>().ok()
+                                        };
+                                        on_rating_change.call((vn.id, rating));
+                                    },
                                 }
                             }
                         }
-                    }
+                        div { class: "detail-section-header tags-header",
+                            h3 { "Tags" }
+                            button {
+                                class: "section-text-btn",
+                                r#type: "button",
+                                onclick: move |_| {
+                                    let next = !*tags_editing.read();
+                                    tags_editing.set(next);
+                                    if !next {
+                                        tag_editor_is_open.set(false);
+                                        new_tag_text.set(String::new());
+                                    }
+                                },
+                                if *tags_editing.read() { "Done" } else { "Edit" }
+                            }
+                        }
+                        div { class: "tag-editor",
+                            div { class: "tag-chip-list",
+                                if vn.tags.is_empty() && !*tags_editing.read() {
+                                    span { class: "tag-editor-empty", "No tags yet." }
+                                }
+                                for tag in vn.tags.iter() {
+                                    if *tags_editing.read() {
+                                        {
+                                            let tag_to_remove = tag.clone();
+                                            let vn_id = vn.id;
+                                            let current_tags = vn.tags.clone();
+                                            let on_tags_change_for_remove = on_tags_change;
+                                            rsx! {
+                                                button {
+                                                    class: "tag-chip editable",
+                                                    r#type: "button",
+                                                    title: "Remove tag",
+                                                    onclick: move |_| {
+                                                        let mut next_tags = current_tags.clone();
+                                                        next_tags.retain(|t| t != &tag_to_remove);
+                                                        on_tags_change_for_remove.call((vn_id, next_tags));
+                                                    },
+                                                    span { class: "tag-chip-label", "{tag}" }
+                                                    span { class: "tag-chip-remove", "✕" }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        {
+                                            let tag_to_filter = tag.clone();
+                                            let is_active_filter = active_tag_filter
+                                                .as_deref()
+                                                .is_some_and(|active| active.eq_ignore_ascii_case(tag));
+                                            rsx! {
+                                                button {
+                                                    class: if is_active_filter { "tag-chip filter-active" } else { "tag-chip" },
+                                                    r#type: "button",
+                                                    title: if is_active_filter { "Clear tag filter" } else { "Filter library by tag" },
+                                                    onclick: move |_| {
+                                                        on_tag_click.call(tag_to_filter.clone());
+                                                    },
+                                                    span { class: "tag-chip-label", "{tag}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if *tags_editing.read() {
+                                    if tag_editor_open {
+                                        {
+                                            let tags_for_keydown = vn.tags.clone();
+                                            let vn_id = vn.id;
+                                            rsx! {
+                                                input {
+                                                    class: "tag-editor-input inline",
+                                                    value: "{new_tag_value}",
+                                                    placeholder: "Tag name",
+                                                    maxlength: "30",
+                                                    autofocus: true,
+
+                                                    oninput: move |event| {
+                                                        let val = event.value();
+                                                        if val.chars().count() <= 30 {
+                                                            new_tag_text.set(val);
+                                                        }
+                                                    },
+
+                                                    onkeydown: move |event| {
+                                                        let pressed_key = event.key().to_string();
+
+                                                        if pressed_key == "Enter" {
+                                                            let typed_tag = new_tag_text.read().trim().to_string();
+
+                                                            if typed_tag.is_empty() || typed_tag.chars().count() > 30 {
+                                                                return;
+                                                            }
+
+                                                            let mut next_tags = tags_for_keydown.clone();
+                                                            let already_exists = next_tags
+                                                                .iter()
+                                                                .any(|tag| tag.eq_ignore_ascii_case(&typed_tag));
+
+                                                            if !already_exists {
+                                                                next_tags.push(typed_tag);
+                                                                on_tags_change.call((vn_id, next_tags));
+                                                            }
+
+                                                            new_tag_text.set(String::new());
+                                                            tag_editor_is_open.set(false);
+                                                        } else if pressed_key == "Escape" {
+                                                            new_tag_text.set(String::new());
+                                                            tag_editor_is_open.set(false);
+                                                        }
+                                                    },
+
+                                                    onblur: move |_| {
+                                                        new_tag_text.set(String::new());
+                                                        tag_editor_is_open.set(false);
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        button {
+                                            class: "tag-add-button",
+                                            r#type: "button",
+                                            title: "Add tag",
+                                            onclick: move |_| {
+                                                tag_editor_is_open.set(true);
+                                            },
+                                            "+"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     div { class: "detail-section-header",
                         h3 { "Description" }
                         button {
@@ -457,33 +529,6 @@ pub fn DetailView(
                             p { class: "notes-text empty", "No notes yet." }
                         } else {
                             p { class: "notes-text", "{saved_notes}" }
-                        }
-                    }
-                    if *delete_is_confirming.read() {
-                        div { class: "delete-confirm-row",
-                            button {
-                                class: "delete-button confirming",
-                                onclick: move |_| {
-                                    delete_is_confirming.set(false);
-                                    on_delete.call(vn.id);
-                                },
-                                "Confirm delete"
-                            }
-                            button {
-                                class: "delete-cancel-button",
-                                onclick: move |_| {
-                                    delete_is_confirming.set(false);
-                                },
-                                "Cancel"
-                            }
-                        }
-                    } else {
-                        button {
-                            class: "delete-button",
-                            onclick: move |_| {
-                                delete_is_confirming.set(true);
-                            },
-                            "Delete VN"
                         }
                     }
                 }
@@ -765,7 +810,7 @@ pub fn DetailView(
                                         if let Some(path) = picked_folder {
                                             let path_text = path.to_string_lossy().to_string();
                                             wine_prefix_draft.set(path_text.clone());
-                                            on_wine_prefix_change.call((vn.id, path.to_string_lossy().to_string()));
+                                            on_wine_prefix_change.call((vn.id, path_text));
                                         }
                                     },
                                     "Choose prefix folder"
@@ -1047,41 +1092,179 @@ pub fn DetailView(
                     }
                 }
             }
+                }
+            }
             div { class: "detail-launch-footer",
-                if cfg!(target_os = "windows") || vn.launch_mode != LaunchMode::Native {
-                    button {
-                        class: "secondary-launch-button",
-                        onclick: move |_| {
-                            let picked_file = FileDialog::new()
-                                .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
-                                .add_filter("All Files", &["*"])
-                                .pick_file();
-                            if let Some(path) = picked_file {
-                                on_run_tool.call((vn.id, path.to_string_lossy().to_string()));
-                            }
-                        },
-                        if cfg!(target_os = "windows") {
-                            "Run auxiliary .exe"
-                        } else {
-                            "Run .exe inside prefix"
+                if *delete_is_confirming.read() {
+                    div { class: "delete-confirm-row",
+                        button {
+                            class: "delete-button confirming",
+                            r#type: "button",
+                            onclick: move |_| {
+                                delete_is_confirming.set(false);
+                                on_delete.call(vn.id);
+                            },
+                            "Confirm delete"
+                        }
+                        button {
+                            class: "delete-cancel-button",
+                            r#type: "button",
+                            onclick: move |_| {
+                                delete_is_confirming.set(false);
+                            },
+                            "Cancel"
                         }
                     }
-                }
-                button {
-                    class: "launch-button",
-                    disabled: if vn.launch_mode == LaunchMode::Steam {
-                        vn.steam_app_id.is_none()
-                    } else {
-                        vn.executable_path.is_none()
-                    },
-                    onclick: move |_| {
-                        on_launch.call(vn.id);
-                    },
-                    "Launch"
+                } else {
+                    div { class: "detail-footer-actions",
+                        button {
+                            class: if is_running { "launch-button running" } else { "launch-button" },
+                            r#type: "button",
+                            disabled: is_running || if vn.launch_mode == LaunchMode::Steam {
+                                vn.steam_app_id.is_none()
+                            } else {
+                                vn.executable_path.is_none()
+                            },
+                            onclick: move |_| {
+                                on_launch.call(vn.id);
+                            },
+                            if is_running {
+                                "Running"
+                            } else {
+                                "Launch"
+                            }
+                        }
+                        div {
+                            class: if *more_menu_open.read() {
+                                "custom-dropdown drop-up detail-more-wrap open"
+                            } else {
+                                "custom-dropdown drop-up detail-more-wrap"
+                            },
+                            tabindex: "-1",
+                            onkeydown: move |evt| {
+                                if evt.key().to_string() == "Escape" && *more_menu_open.read() {
+                                    more_menu_open.set(false);
+                                }
+                            },
+                            button {
+                                class: if *more_menu_open.read() { "detail-more-button open" } else { "detail-more-button" },
+                                r#type: "button",
+                                aria_haspopup: "menu",
+                                aria_expanded: if *more_menu_open.read() { "true" } else { "false" },
+                                title: "More actions",
+                                aria_label: "More actions",
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    more_menu_open.toggle();
+                                },
+                                svg {
+                                    width: "18",
+                                    height: "18",
+                                    view_box: "0 0 24 24",
+                                    fill: "currentColor",
+                                    circle { cx: "5", cy: "12", r: "1.8" }
+                                    circle { cx: "12", cy: "12", r: "1.8" }
+                                    circle { cx: "19", cy: "12", r: "1.8" }
+                                }
+                            }
+                            if *more_menu_open.read() {
+                                div {
+                                    class: "dropdown-backdrop",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        more_menu_open.set(false);
+                                    },
+                                    onwheel: move |_| {
+                                        more_menu_open.set(false);
+                                    },
+                                }
+                                div {
+                                    class: "dropdown-menu detail-more-menu",
+                                    role: "menu",
+                                    if vn.cover_url.is_some() {
+                                        button {
+                                            class: "dropdown-item detail-menu-btn",
+                                            role: "menuitem",
+                                            r#type: "button",
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                more_menu_open.set(false);
+                                                on_cover_refresh.call(vn.id);
+                                            },
+                                            "Refresh cover from VNDB"
+                                        }
+                                    }
+                                    if cfg!(target_os = "windows") || vn.launch_mode != LaunchMode::Native {
+                                        button {
+                                            class: "dropdown-item detail-menu-btn",
+                                            role: "menuitem",
+                                            r#type: "button",
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                more_menu_open.set(false);
+                                                let picked_file = FileDialog::new()
+                                                    .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
+                                                    .add_filter("All Files", &["*"])
+                                                    .pick_file();
+                                                if let Some(path) = picked_file {
+                                                    on_run_tool.call((vn.id, path.to_string_lossy().to_string()));
+                                                }
+                                            },
+                                            if cfg!(target_os = "windows") {
+                                                "Run auxiliary .exe"
+                                            } else {
+                                                "Run .exe inside prefix"
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "dropdown-item detail-menu-btn",
+                                        role: "menuitem",
+                                        r#type: "button",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            more_menu_open.set(false);
+                                            on_open_folder.call(vn.id);
+                                        },
+                                        "Open game folder"
+                                    }
+                                    hr { class: "menu-separator" }
+                                    button {
+                                        class: "dropdown-item detail-menu-btn danger",
+                                        role: "menuitem",
+                                        r#type: "button",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            more_menu_open.set(false);
+                                            delete_is_confirming.set(true);
+                                        },
+                                        "Delete visual novel"
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+fn extract_release_year(released: Option<&str>) -> Option<&str> {
+    let text = released?.trim();
+    if text.len() >= 4 && text.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
+        Some(&text[..4])
+    } else {
+        None
+    }
+}
+
+fn latest_played_date(play_sessions: &[PlaySession]) -> Option<String> {
+    play_sessions
+        .iter()
+        .filter_map(|s| chrono::DateTime::parse_from_rfc3339(&s.started_at).ok())
+        .max()
+        .map(|dt| dt.format("%b %d, %Y").to_string())
 }
 
 fn format_started_at(started_at: String) -> String {
@@ -1266,7 +1449,8 @@ fn RouteItem(
 
 #[cfg(test)]
 mod tests {
-    use super::format_playtime;
+    use super::{extract_release_year, format_playtime, latest_played_date};
+    use crate::models::PlaySession;
 
     #[test]
     fn test_format_playtime_matches_session_units() {
@@ -1276,5 +1460,44 @@ mod tests {
         assert_eq!(format_playtime(150), "2m");
         assert_eq!(format_playtime(3600), "1h");
         assert_eq!(format_playtime(3 * 3600 + 21 * 60), "3h 21m");
+    }
+
+    #[test]
+    fn test_extract_release_year() {
+        assert_eq!(extract_release_year(Some("2002-11-29")), Some("2002"));
+        assert_eq!(extract_release_year(Some("2024")), Some("2024"));
+        assert_eq!(extract_release_year(Some("TBA")), None);
+        assert_eq!(extract_release_year(Some("99")), None);
+        assert_eq!(extract_release_year(None), None);
+    }
+
+    #[test]
+    fn test_latest_played_date_picks_most_recent_valid_session() {
+        assert_eq!(latest_played_date(&[]), None);
+
+        let sessions = vec![
+            PlaySession {
+                vn_id: 1,
+                started_at: "2026-09-01T10:00:00Z".to_string(),
+                duration_seconds: 120,
+                notes: None,
+            },
+            PlaySession {
+                vn_id: 1,
+                started_at: "invalid-date".to_string(),
+                duration_seconds: 60,
+                notes: None,
+            },
+            PlaySession {
+                vn_id: 1,
+                started_at: "2026-10-15T18:30:00+03:00".to_string(),
+                duration_seconds: 300,
+                notes: None,
+            },
+        ];
+        assert_eq!(
+            latest_played_date(&sessions).as_deref(),
+            Some("Oct 15, 2026")
+        );
     }
 }

@@ -42,6 +42,7 @@ use dioxus::desktop::{
     },
 };
 use dioxus::prelude::*;
+use std::collections::HashSet;
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 
@@ -270,13 +271,19 @@ fn App() -> Element {
         }
     });
 
+    let mut running_vn_ids = use_signal(HashSet::<u64>::new);
     let save_tx_for_sessions = save_tx.clone();
     let session_tx = use_hook(|| {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, PlaySession)>();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, Option<PlaySession>)>();
         let mut vns_signal = vns;
+        let mut running_signal = running_vn_ids;
         let save_tx = save_tx_for_sessions;
         spawn(async move {
-            while let Some((vn_id, session)) = rx.recv().await {
+            while let Some((vn_id, maybe_session)) = rx.recv().await {
+                running_signal.write().remove(&vn_id);
+                let Some(session) = maybe_session else {
+                    continue;
+                };
                 let mut found = false;
                 for vn in vns_signal.write().iter_mut() {
                     if vn.id == vn_id {
@@ -872,12 +879,51 @@ fn App() -> Element {
                                     if let Some(vn) = selected_vn {
                                         DetailView {
                                         key: "{vn.id}",
+                                        is_running: running_vn_ids.read().contains(&vn.id),
+                                        active_tag_filter: selected_tag.clone(),
                                         vn,
                                         blur_nsfw: settings.read().blur_nsfw,
                                         wine_runners: wine_runners.clone(),
                                         proton_runners: proton_runners.clone(),
                                         steam_prefixes: steam_prefixes.clone(),
                                         steam_launch_option: steam_launch_option.clone(),
+                                        on_toggle_favourite: move |id| {
+                                            update_vn_and_save(
+                                                &mut vns,
+                                                id,
+                                                move |vn| {
+                                                    vn.is_favourite = !vn.is_favourite;
+                                                },
+                                                "Could not save favourite".to_string(),
+                                            );
+                                        },
+                                        on_tag_click: move |tag: String| {
+                                            let is_same = selected_tag_filter
+                                                .read()
+                                                .as_deref()
+                                                .is_some_and(|current| current.eq_ignore_ascii_case(&tag));
+                                            if is_same {
+                                                selected_tag_filter.set(None);
+                                            } else {
+                                                selected_tag_filter.set(Some(tag));
+                                            }
+                                        },
+                                        on_open_folder: move |id| {
+                                            let vn = vns.read().iter().find(|vn| vn.id == id).cloned();
+                                            let Some(folder) = vn.as_ref().and_then(game_process::resolve_vn_folder) else {
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Warning,
+                                                    message: "No game folder configured for this visual novel.".to_string(),
+                                                }));
+                                                return;
+                                            };
+                                            if let Err(error) = open_folder(&folder) {
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Error,
+                                                    message: format!("Could not open game folder: {error}"),
+                                                }));
+                                            }
+                                        },
                                         on_notes_change: move |(id, notes): (u64, String)| {
                                             update_vn_and_save(
                                                 &mut vns,
@@ -958,6 +1004,9 @@ fn App() -> Element {
                                         },
 
                                         on_launch: move |id| {
+                                            if running_vn_ids.read().contains(&id) {
+                                                return;
+                                            }
                                             let vn = vns
                                                 .read()
                                                 .iter()
@@ -1050,6 +1099,7 @@ fn App() -> Element {
                                                     let started_time = Utc::now();
                                                     let started_at = started_time.to_rfc3339();
                                                     let vn_id = presence_vn.id;
+                                                    running_vn_ids.write().insert(vn_id);
                                                     notification.set(Some(AppNotification {
                                                         level: NotificationLevel::Info,
                                                         message: format!("Launched {}.", presence_vn.title),
@@ -1079,29 +1129,31 @@ fn App() -> Element {
                                                         {
                                                             eprintln!("Could not update latest launch log: {error}");
                                                         }
-                                                        match wait_result {
+                                                        let recorded_session = match wait_result {
                                                             Ok(duration_seconds) => {
                                                                 if duration_seconds >= 10 {
-                                                                    let play_session = PlaySession {
+                                                                    println!(
+                                                                        "VN {vn_id} closed after {duration_seconds} seconds.",
+                                                                    );
+                                                                    Some(PlaySession {
                                                                         vn_id,
                                                                         started_at: started_at.clone(),
                                                                         duration_seconds,
                                                                         notes: None,
-                                                                    };
-                                                                    println!(
-                                                                        "VN {vn_id} closed after {duration_seconds} seconds.",
-                                                                    );
-                                                                    let _ = thread_session_tx.send((vn_id, play_session));
+                                                                    })
                                                                 } else {
                                                                     println!(
                                                                         "VN {vn_id} session lasted {duration_seconds}s (<10s), skipping save.",
                                                                     );
+                                                                    None
                                                                 }
                                                             }
                                                             Err(error) => {
                                                                 eprintln!("Could not monitor VN process: {error}");
+                                                                None
                                                             }
-                                                        }
+                                                        };
+                                                        let _ = thread_session_tx.send((vn_id, recorded_session));
                                                         if let Some(presence) = discord_presence
                                                             && let Err(error) = presence.clear()
                                                         {
