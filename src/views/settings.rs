@@ -43,12 +43,17 @@ pub fn SettingsView(
                     button {
                         class: "fp-button",
                         onclick: move |_| {
-                            let picked_file = rfd::FileDialog::new()
-                                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                                .pick_file();
-                            if let Some(path) = picked_file {
-                                on_custom_background_path_change.call(Some(path.to_string_lossy().to_string()));
-                            }
+                            crate::views::spawn_file_dialog(
+                                || {
+                                    rfd::AsyncFileDialog::new()
+                                        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                                        .pick_file()
+                                },
+                                move |path| {
+                                    on_custom_background_path_change
+                                        .call(Some(path.to_string_lossy().to_string()));
+                                },
+                            );
                         },
                         "Choose background image"
                     }
@@ -92,12 +97,17 @@ pub fn SettingsView(
                         button {
                             class: "fp-button",
                             onclick: move |_| {
-                                let picked_file = rfd::FileDialog::new()
-                                    .add_filter("Executable", &["exe"])
-                                    .pick_file();
-                                if let Some(path) = picked_file {
-                                    on_leproc_path_change.call(Some(path.to_string_lossy().to_string()));
-                                }
+                                crate::views::spawn_file_dialog(
+                                    || {
+                                        rfd::AsyncFileDialog::new()
+                                            .add_filter("Executable", &["exe"])
+                                            .pick_file()
+                                    },
+                                    move |path| {
+                                        on_leproc_path_change
+                                            .call(Some(path.to_string_lossy().to_string()));
+                                    },
+                                );
                             },
                             "Locate LEProc.exe"
                         }

@@ -4,7 +4,7 @@ use crate::views::library::{cover_source, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
 use dioxus::prelude::*;
-use rfd::FileDialog;
+use rfd::AsyncFileDialog;
 
 #[derive(Debug, Clone, PartialEq)]
 enum DetailTab {
@@ -182,12 +182,17 @@ pub fn DetailView(
                             title: "Change cover image",
                             aria_label: "Change cover image",
                             onclick: move |_| {
-                                let picked_file = FileDialog::new()
-                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                                    .pick_file();
-                                if let Some(path) = picked_file {
-                                    on_cover_path_change.call((vn.id, path.to_string_lossy().to_string()));
-                                }
+                                crate::views::spawn_file_dialog(
+                                    || {
+                                        AsyncFileDialog::new()
+                                            .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                                            .pick_file()
+                                    },
+                                    move |path| {
+                                        on_cover_path_change
+                                            .call((vn.id, path.to_string_lossy().to_string()));
+                                    },
+                                );
                             },
                             "✎"
                         }
@@ -551,15 +556,19 @@ pub fn DetailView(
                                 class: "add-vn-browse-btn",
                                 r#type: "button",
                                 onclick: move |_| {
-                                    let picked_file = FileDialog::new()
-                                        .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
-                                        .add_filter("All Files", &["*"])
-                                        .pick_file();
-                                    if let Some(path) = picked_file {
-                                        let path_text = path.to_string_lossy().to_string();
-                                        executable_path_draft.set(path_text.clone());
-                                        on_executable_path_change.call((vn.id, path_text));
-                                    }
+                                    crate::views::spawn_file_dialog(
+                                        || {
+                                            AsyncFileDialog::new()
+                                                .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
+                                                .add_filter("All Files", &["*"])
+                                                .pick_file()
+                                        },
+                                        move |path| {
+                                            let path_text = path.to_string_lossy().to_string();
+                                            executable_path_draft.set(path_text.clone());
+                                            on_executable_path_change.call((vn.id, path_text));
+                                        },
+                                    );
                                 },
                                 "Browse"
                             }
@@ -682,12 +691,14 @@ pub fn DetailView(
                                         button {
                                             class: "fp-button",
                                             onclick: move |_| {
-                                                let picked_file = FileDialog::new().pick_file();
-                                                if let Some(path) = picked_file {
-                                                    let path_text = path.to_string_lossy().to_string();
-                                                    wine_binary_draft.set(path_text.clone());
-                                                    on_wine_binary_change.call((vn.id, path_text));
-                                                }
+                                                crate::views::spawn_file_dialog(
+                                                    || AsyncFileDialog::new().pick_file(),
+                                                    move |path| {
+                                                        let path_text = path.to_string_lossy().to_string();
+                                                        wine_binary_draft.set(path_text.clone());
+                                                        on_wine_binary_change.call((vn.id, path_text));
+                                                    },
+                                                );
                                             },
                                             "Choose Wine binary"
                                         }
@@ -729,12 +740,14 @@ pub fn DetailView(
                                     button {
                                         class: "fp-button",
                                         onclick: move |_| {
-                                            let picked_folder = FileDialog::new().pick_folder();
-                                            if let Some(path) = picked_folder {
-                                                let path_text = path.to_string_lossy().to_string();
-                                                proton_path_draft.set(path_text.clone());
-                                                on_proton_path_change.call((vn.id, path_text));
-                                            }
+                                            crate::views::spawn_file_dialog(
+                                                || AsyncFileDialog::new().pick_folder(),
+                                                move |path| {
+                                                    let path_text = path.to_string_lossy().to_string();
+                                                    proton_path_draft.set(path_text.clone());
+                                                    on_proton_path_change.call((vn.id, path_text));
+                                                },
+                                            );
                                         },
                                         "Choose Proton folder"
                                     }
@@ -806,12 +819,14 @@ pub fn DetailView(
                                 button {
                                     class: "fp-button",
                                     onclick: move |_| {
-                                        let picked_folder = FileDialog::new().pick_folder();
-                                        if let Some(path) = picked_folder {
-                                            let path_text = path.to_string_lossy().to_string();
-                                            wine_prefix_draft.set(path_text.clone());
-                                            on_wine_prefix_change.call((vn.id, path_text));
-                                        }
+                                        crate::views::spawn_file_dialog(
+                                            || AsyncFileDialog::new().pick_folder(),
+                                            move |path| {
+                                                let path_text = path.to_string_lossy().to_string();
+                                                wine_prefix_draft.set(path_text.clone());
+                                                on_wine_prefix_change.call((vn.id, path_text));
+                                            },
+                                        );
                                     },
                                     "Choose prefix folder"
                                 }
@@ -1202,13 +1217,20 @@ pub fn DetailView(
                                             onclick: move |e| {
                                                 e.stop_propagation();
                                                 more_menu_open.set(false);
-                                                let picked_file = FileDialog::new()
-                                                    .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
-                                                    .add_filter("All Files", &["*"])
-                                                    .pick_file();
-                                                if let Some(path) = picked_file {
-                                                    on_run_tool.call((vn.id, path.to_string_lossy().to_string()));
-                                                }
+                                                crate::views::spawn_file_dialog(
+                                                    || {
+                                                        AsyncFileDialog::new()
+                                                            .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
+                                                            .add_filter("All Files", &["*"])
+                                                            .pick_file()
+                                                    },
+                                                    move |path| {
+                                                        on_run_tool.call((
+                                                            vn.id,
+                                                            path.to_string_lossy().to_string(),
+                                                        ));
+                                                    },
+                                                );
                                             },
                                             if cfg!(target_os = "windows") {
                                                 "Run auxiliary .exe"

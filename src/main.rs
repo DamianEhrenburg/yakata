@@ -1778,50 +1778,58 @@ fn App() -> Element {
                             },
 
                             on_export_library: move |_| {
-                                let picked_file = rfd::FileDialog::new()
-                                    .add_filter("JSON", &["json"])
-                                    .set_file_name("yakata_library_backup.json")
-                                    .save_file();
-                                if let Some(path) = picked_file {
-                                    match storage::export_library_backup(&path, &vns.read()) {
-                                        Ok(()) => {
-                                            notification.set(Some(AppNotification {
-                                                level: NotificationLevel::Info,
-                                                message: "Library backup exported successfully.".to_string(),
-                                            }));
+                                crate::views::spawn_file_dialog(
+                                    || {
+                                        rfd::AsyncFileDialog::new()
+                                            .add_filter("JSON", &["json"])
+                                            .set_file_name("yakata_library_backup.json")
+                                            .save_file()
+                                    },
+                                    move |path| {
+                                        match storage::export_library_backup(&path, &vns.read()) {
+                                            Ok(()) => {
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Info,
+                                                    message: "Library backup exported successfully.".to_string(),
+                                                }));
+                                            }
+                                            Err(error) => {
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Error,
+                                                    message: format!("Could not export library backup: {error}"),
+                                                }));
+                                            }
                                         }
-                                        Err(error) => {
-                                            notification.set(Some(AppNotification {
-                                                level: NotificationLevel::Error,
-                                                message: format!("Could not export library backup: {error}"),
-                                            }));
-                                        }
-                                    }
-                                }
+                                    },
+                                );
                             },
 
                             on_import_library: move |_| {
-                                let picked_file = rfd::FileDialog::new()
-                                    .add_filter("JSON", &["json"])
-                                    .pick_file();
-                                if let Some(path) = picked_file {
-                                    match storage::import_library_backup(&path) {
-                                        Ok(imported) => {
-                                            *vns.write() = imported;
-                                            selected_vn_id.set(None);
-                                            notification.set(Some(AppNotification {
-                                                level: NotificationLevel::Info,
-                                                message: "Library backup restored successfully.".to_string(),
-                                            }));
+                                crate::views::spawn_file_dialog(
+                                    || {
+                                        rfd::AsyncFileDialog::new()
+                                            .add_filter("JSON", &["json"])
+                                            .pick_file()
+                                    },
+                                    move |path| {
+                                        match storage::import_library_backup(&path) {
+                                            Ok(imported) => {
+                                                *vns.write() = imported;
+                                                selected_vn_id.set(None);
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Info,
+                                                    message: "Library backup restored successfully.".to_string(),
+                                                }));
+                                            }
+                                            Err(error) => {
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Error,
+                                                    message: format!("Could not import library backup: {error}"),
+                                                }));
+                                            }
                                         }
-                                        Err(error) => {
-                                            notification.set(Some(AppNotification {
-                                                level: NotificationLevel::Error,
-                                                message: format!("Could not import library backup: {error}"),
-                                            }));
-                                        }
-                                    }
-                                }
+                                    },
+                                );
                             },
                         }
                     }

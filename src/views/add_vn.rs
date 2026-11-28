@@ -214,14 +214,18 @@ pub fn AddVnForm(
                                 class: "add-vn-browse-btn",
                                 r#type: "button",
                                 onclick: move |_| {
-                                    let picked_file = rfd::FileDialog::new()
-                                        .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
-                                        .pick_file();
-                                    if let Some(path) = picked_file {
-                                        let path_str = path.to_string_lossy().to_string();
-                                        cover_path.set(Some(path_str));
-                                        cover_url.set(None);
-                                    }
+                                    crate::views::spawn_file_dialog(
+                                        || {
+                                            rfd::AsyncFileDialog::new()
+                                                .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
+                                                .pick_file()
+                                        },
+                                        move |path| {
+                                            let path_str = path.to_string_lossy().to_string();
+                                            cover_path.set(Some(path_str));
+                                            cover_url.set(None);
+                                        },
+                                    );
                                 },
                                 "Browse"
                             }
@@ -257,31 +261,35 @@ pub fn AddVnForm(
                                 class: "add-vn-browse-btn",
                                 r#type: "button",
                                 onclick: move |_| {
-                                    let picked_file = rfd::FileDialog::new()
-                                        .add_filter("Executable", &["exe", "bin", "sh", "AppImage"])
-                                        .pick_file();
-                                    if let Some(path) = picked_file {
-                                        let path_str = path.to_string_lossy().to_string();
-                                        executable_path.set(Some(path_str.clone()));
-                                        if title.read().trim().is_empty()
-                                            && let Some(inferred) = infer_title_from_executable_path(&path_str)
-                                        {
-                                            title.set(inferred.clone());
-                                            vndb_query.set(inferred.clone());
-                                            title_has_error.set(false);
-                                            let current_sort = *vndb_sort.read();
-                                            let current_rev = *sort_reverse.read();
-                                            execute_vndb_search(
-                                                inferred,
-                                                current_sort,
-                                                current_rev,
-                                                search_request_id,
-                                                search_message,
-                                                search_results,
-                                                loaded_result_id,
-                                            );
-                                        }
-                                    }
+                                    crate::views::spawn_file_dialog(
+                                        || {
+                                            rfd::AsyncFileDialog::new()
+                                                .add_filter("Executable", &["exe", "bin", "sh", "AppImage"])
+                                                .pick_file()
+                                        },
+                                        move |path| {
+                                            let path_str = path.to_string_lossy().to_string();
+                                            executable_path.set(Some(path_str.clone()));
+                                            if title.read().trim().is_empty()
+                                                && let Some(inferred) = infer_title_from_executable_path(&path_str)
+                                            {
+                                                title.set(inferred.clone());
+                                                vndb_query.set(inferred.clone());
+                                                title_has_error.set(false);
+                                                let current_sort = *vndb_sort.read();
+                                                let current_rev = *sort_reverse.read();
+                                                execute_vndb_search(
+                                                    inferred,
+                                                    current_sort,
+                                                    current_rev,
+                                                    search_request_id,
+                                                    search_message,
+                                                    search_results,
+                                                    loaded_result_id,
+                                                );
+                                            }
+                                        },
+                                    );
                                 },
                                 "Browse"
                             }
