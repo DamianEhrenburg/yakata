@@ -1,4 +1,12 @@
 use dioxus::prelude::*;
+use std::rc::Rc;
+
+const DROPDOWN_FLIP_THRESHOLD: f64 = 290.0;
+
+fn should_flip_up(trigger_top: f64, trigger_bottom: f64, viewport_height: f64) -> bool {
+    let space_below = viewport_height - trigger_bottom;
+    space_below < DROPDOWN_FLIP_THRESHOLD && trigger_top > space_below
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct DropdownOption {
@@ -37,19 +45,23 @@ pub fn Dropdown(
     on_select: EventHandler<String>,
 ) -> Element {
     let mut is_open = use_signal(|| false);
+    let mut open_upward = use_signal(|| false);
+    let mut trigger_node = use_signal(|| None::<Rc<MountedData>>);
+    let force_up = class.split_whitespace().any(|token| token == "drop-up");
 
     let selected_opt = options.iter().find(|opt| opt.value == selected_value);
     let current_label = selected_opt
         .map(|opt| opt.label.clone())
         .unwrap_or_else(|| selected_value.clone());
     let current_sublabel = selected_opt.and_then(|opt| opt.sublabel.clone());
+    let drop_up_active = force_up || *open_upward.read();
 
     rsx! {
         div {
-            class: if *is_open.read() {
-                format!("custom-dropdown open {class}")
-            } else {
-                format!("custom-dropdown {class}")
+            class: match (*is_open.read(), drop_up_active && !force_up) {
+                (true, true) => format!("custom-dropdown open drop-up {class}"),
+                (true, false) => format!("custom-dropdown open {class}"),
+                (false, _) => format!("custom-dropdown {class}"),
             },
             tabindex: "-1",
             onkeydown: move |evt| {
@@ -64,9 +76,40 @@ pub fn Dropdown(
                 } else {
                     format!("dropdown-trigger val-{selected_value}")
                 },
+                onmounted: move |evt| {
+                    trigger_node.set(Some(evt.data()));
+                },
                 onclick: move |e| {
                     e.stop_propagation();
-                    is_open.toggle();
+                    if *is_open.read() {
+                        is_open.set(false);
+                        return;
+                    }
+                    if force_up {
+                        open_upward.set(true);
+                        is_open.set(true);
+                        return;
+                    }
+                    let node_opt = trigger_node.read().clone();
+                    spawn(async move {
+                        let flip_up = if let Some(node) = node_opt {
+                            let rect = node.get_client_rect().await.ok();
+                            let viewport_h = document::eval("return window.innerHeight;")
+                                .join::<f64>()
+                                .await
+                                .ok();
+                            match (rect, viewport_h) {
+                                (Some(r), Some(vh)) => {
+                                    should_flip_up(r.origin.y, r.origin.y + r.size.height, vh)
+                                }
+                                _ => false,
+                            }
+                        } else {
+                            false
+                        };
+                        open_upward.set(flip_up);
+                        is_open.set(true);
+                    });
                 },
                 span { class: "dropdown-label",
                     span { class: "dropdown-label-main", "{current_label}" }
@@ -128,5 +171,17 @@ pub fn Dropdown(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_flip_up;
+
+    #[test]
+    fn test_should_flip_up_near_bottom_edge() {
+        assert!(should_flip_up(915.0, 955.0, 1040.0));
+        assert!(!should_flip_up(80.0, 128.0, 1040.0));
+        assert!(!should_flip_up(40.0, 80.0, 200.0));
     }
 }
