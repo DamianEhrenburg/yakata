@@ -3,6 +3,7 @@ use crate::views::dropdown::{Dropdown, DropdownOption};
 use crate::views::library::{cover_source, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
+use super::icons::{BookmarkActionIcon, CloseIcon, EditIcon, MinusIcon, PlusIcon};
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
 
@@ -174,7 +175,7 @@ pub fn DetailView(
                             onclick: move |_| {
                                 on_toggle_favourite.call(vn.id);
                             },
-                            if vn.is_favourite { "★" } else { "☆" }
+                            BookmarkActionIcon { filled: vn.is_favourite, size: 14 }
                         }
                         button {
                             class: "cover-action-button cover-edit-button",
@@ -194,7 +195,7 @@ pub fn DetailView(
                                     },
                                 );
                             },
-                            "✎"
+                            EditIcon { size: 13 }
                         }
                     }
                 }
@@ -341,7 +342,7 @@ pub fn DetailView(
                                                         on_tags_change_for_remove.call((vn_id, next_tags));
                                                     },
                                                     span { class: "tag-chip-label", "{tag}" }
-                                                    span { class: "tag-chip-remove", "✕" }
+                                                    span { class: "tag-chip-remove", CloseIcon { size: 10 } }
                                                 }
                                             }
                                         }
@@ -428,7 +429,7 @@ pub fn DetailView(
                                             onclick: move |_| {
                                                 tag_editor_is_open.set(true);
                                             },
-                                            "+"
+                                            PlusIcon { size: 13 }
                                         }
                                     }
                                 }
@@ -458,7 +459,11 @@ pub fn DetailView(
                                 }
                                 description_is_editing.set(next_value);
                             },
-                            if *description_is_editing.read() { "✕" } else { "✎" }
+                            if *description_is_editing.read() {
+                                CloseIcon { size: 12 }
+                            } else {
+                                EditIcon { size: 12 }
+                            }
                         }
                     }
                     div { class: if *description_is_editing.read() { "desc-box editing" } else { "desc-box" },
@@ -511,7 +516,11 @@ pub fn DetailView(
                                 }
                                 notes_is_editing.set(next_value);
                             },
-                            if *notes_is_editing.read() { "✕" } else { "✎" }
+                            if *notes_is_editing.read() {
+                                CloseIcon { size: 12 }
+                            } else {
+                                EditIcon { size: 12 }
+                            }
                         }
                     }
 
@@ -922,7 +931,11 @@ pub fn DetailView(
                                 let next = !*add_session_open.read();
                                 add_session_open.set(next);
                             },
-                            if *add_session_open.read() { "−" } else { "+" }
+                            if *add_session_open.read() {
+                                MinusIcon { size: 12 }
+                            } else {
+                                PlusIcon { size: 12 }
+                            }
                         }
                     }
                     if *add_session_open.read() {
@@ -1006,7 +1019,7 @@ pub fn DetailView(
                                         onclick: move |_| {
                                             on_delete_play_session.call((vn.id, idx));
                                         },
-                                        "✕"
+                                        CloseIcon { size: 11 }
                                     }
                                 }
                             }
@@ -1075,7 +1088,7 @@ pub fn DetailView(
                                         on_route_add.call((vn.id, route_name));
                                         new_route_name.set(String::new());
                                     },
-                                    "+"
+                                    PlusIcon { size: 12 }
                                 }
                             }
                             if let Some(ref err_msg) = route_error_text {
@@ -1463,7 +1476,7 @@ fn RouteItem(
                 onclick: move |_| {
                     on_route_delete.call((vn_id, route_name_for_delete.clone()));
                 },
-                "✕"
+                CloseIcon { size: 11 }
             }
         }
     }

@@ -30,6 +30,7 @@ use system::{is_flatpak_document_portal_path, open_folder, umu_launcher_is_avail
 use views::{
     AddVnForm, DetailView, Dropdown, DropdownOption, LibraryView, NewVN, SettingsView,
     invalidate_cover_cache, local_path_to_data_url,
+    icons::{CloseIcon, PlusIcon, SortArrowIcon, WindowCloseIcon, WindowMaxIcon, WindowMinIcon},
 };
 
 use chrono::Utc;
@@ -472,7 +473,7 @@ fn App() -> Element {
                             min_win.set_minimized(true);
                         },
 
-                        "-"
+                        WindowMinIcon {}
                     }
 
                     button {
@@ -481,7 +482,7 @@ fn App() -> Element {
                             max_win.toggle_maximized();
                         },
 
-                        "□"
+                        WindowMaxIcon {}
                     }
 
                     button {
@@ -491,7 +492,7 @@ fn App() -> Element {
                             close_win.close();
                         },
 
-                        "×"
+                        WindowCloseIcon {}
                     }
                 }
             }
@@ -514,7 +515,7 @@ fn App() -> Element {
                             notification.set(None);
                         },
 
-                        "×"
+                        CloseIcon { size: 12 }
                     }
                 }
             }
@@ -630,7 +631,7 @@ fn App() -> Element {
                                             settings.write().library_sort_descending = new_dir;
                                             save_settings_or_log(&settings);
                                         },
-                                        if is_sort_descending { "▼" } else { "▲" }
+                                        SortArrowIcon { descending: is_sort_descending, size: 15 }
                                     }
                                 }
                             }
@@ -720,7 +721,7 @@ fn App() -> Element {
                                     show_add_form.set(next_value);
                                 },
 
-                                "+"
+                                PlusIcon { size: 18 }
                             }
 
                         }

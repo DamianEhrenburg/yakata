@@ -1,5 +1,6 @@
 use crate::models::{LaunchMode, NovelStatus};
 use crate::views::dropdown::{Dropdown, DropdownOption};
+use crate::views::icons::{CloseIcon, ScoreCrystalBadgeIcon, SortArrowIcon};
 use crate::vndb::{VndbSearchResult, VndbSortOrder, search_vns};
 use dioxus::prelude::*;
 
@@ -134,7 +135,7 @@ pub fn AddVnForm(
                     onclick: move |_| {
                         on_close.call(());
                     },
-                    "×"
+                    CloseIcon { size: 15 }
                 }
             }
             div { class: "add-vn-body-grid",
@@ -502,7 +503,7 @@ pub fn AddVnForm(
                                     );
                                 }
                             },
-                            if *sort_reverse.read() { "▼" } else { "▲" }
+                            SortArrowIcon { descending: *sort_reverse.read(), size: 14 }
                         }
                         button {
                             class: "vndb-search-btn",
@@ -596,7 +597,10 @@ pub fn AddVnForm(
                                                     div { class: "vndb-result-cover-placeholder", "No cover" }
                                                 }
                                                 if let Some(rating) = result.rating {
-                                                    span { class: "vndb-rating-badge", "★ {rating / 10.0:.2}" }
+                                                    span { class: "vndb-rating-badge",
+                                                        ScoreCrystalBadgeIcon { size: 15 }
+                                                        span { "{rating / 10.0:.2}" }
+                                                    }
                                                 }
                                             }
                                             div { class: "vndb-result-body",

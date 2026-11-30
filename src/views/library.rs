@@ -1,3 +1,4 @@
+use super::icons::{BookmarkRibbonIcon, ScoreCrystalBadgeIcon};
 use crate::models::VisualNovel;
 use base64::Engine;
 use dioxus::prelude::*;
@@ -77,16 +78,19 @@ pub fn LibraryView(
                                             event.stop_propagation();
                                             on_toggle_favourite.call(vn_id);
                                         },
-                                        if vn.is_favourite {
-                                            "★"
-                                        } else {
-                                            "☆"
+                                        BookmarkRibbonIcon {
+                                            filled: vn.is_favourite,
+                                            width: 18,
+                                            height: 24,
                                         }
                                     }
                                     div { class: "vn-cover-frame",
                                         VnCover { vn: vn.clone(), blur: blur_nsfw && vn.effective_nsfw() }
                                         if let Some(rating) = vn.rating {
-                                            span { class: "vn-rating-badge", "★ {rating}" }
+                                            span { class: "vn-rating-badge",
+                                                ScoreCrystalBadgeIcon { size: 16 }
+                                                span { "{rating}" }
+                                            }
                                         }
                                     }
                                     div { class: "vn-card-info",

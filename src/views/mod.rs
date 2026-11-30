@@ -1,6 +1,7 @@
 pub mod add_vn;
 pub mod detail;
 pub mod dropdown;
+pub mod icons;
 pub mod library;
 pub mod settings;
 pub use add_vn::{AddVnForm, NewVN};

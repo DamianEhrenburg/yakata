@@ -1365,59 +1365,47 @@ img {
 
 .favourite-button {
   position: absolute;
-  z-index: 2;
-  top: 8px;
-  right: 8px;
-  width: 28px !important;
-  min-width: 28px !important;
-  max-width: 28px !important;
+  z-index: 3;
+  top: 0;
+  right: 10px;
+  width: 24px !important;
+  min-width: 24px !important;
+  max-width: 24px !important;
   height: 28px !important;
   min-height: 28px !important;
   max-height: 28px !important;
   padding: 0;
   display: grid;
-  place-items: center;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: var(--radius-sm);
-  background: rgba(14, 15, 22, 0.82);
-  backdrop-filter: blur(8px);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1;
+  place-items: start center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: rgba(226, 228, 238, 0.85);
   opacity: 0;
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.72));
   transition:
     opacity 0.16s ease,
-    background 0.16s ease,
     color 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.16s ease,
+    filter 0.16s ease,
     transform 0.16s ease;
 }
 
 .favourite-button.active {
-  background: rgba(30, 10, 15, 0.9);
-  border-color: var(--accent);
   color: var(--accent);
-  box-shadow: 0 2px 10px rgba(155, 27, 48, 0.4);
+  filter: drop-shadow(0 3px 9px rgba(155, 27, 48, 0.55));
   opacity: 1;
   pointer-events: auto;
 }
 
 .favourite-button:hover {
-  border-color: var(--accent);
-  background: rgba(155, 27, 48, 0.35);
   color: #fff;
-  transform: scale(1.05);
+  transform: translateY(2px);
 }
 
 .favourite-button.active:hover {
-  border-color: var(--accent-strong);
-  background: rgba(45, 14, 22, 0.98);
-  color: #fff;
-  box-shadow: 0 4px 14px rgba(155, 27, 48, 0.45);
-  transform: scale(1.05);
+  filter: drop-shadow(0 4px 12px rgba(226, 71, 97, 0.7));
+  transform: translateY(2px);
 }
 
 .vn-card:hover .favourite-button,
@@ -2515,6 +2503,8 @@ select option {
   width: 24px;
   height: 24px;
   padding: 0;
+  display: grid;
+  place-items: center;
   border: 0;
   background: transparent;
   color: inherit;
@@ -2931,11 +2921,15 @@ select option {
   position: absolute;
   bottom: 8px;
   right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   background: rgba(10, 11, 16, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #e2e4ec;
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   padding: 3px 7px;
   border-radius: 6px;
   backdrop-filter: blur(8px);
@@ -3195,11 +3189,15 @@ label.checkbox-row {
   position: absolute;
   bottom: 6px;
   right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   background: rgba(10, 11, 16, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #e2e4ec;
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   padding: 2px 6px;
   border-radius: 5px;
   backdrop-filter: blur(8px);
