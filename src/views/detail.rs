@@ -3,7 +3,9 @@ use crate::views::dropdown::{Dropdown, DropdownOption};
 use crate::views::library::{cover_source, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
-use super::icons::{BookmarkActionIcon, CloseIcon, EditIcon, MinusIcon, PlusIcon};
+use super::icons::{
+    BookmarkActionIcon, CloseIcon, CrystalRatingPicker, EditIcon, MinusIcon, PlusIcon,
+};
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
 
@@ -260,9 +262,8 @@ pub fn DetailView(
             }
                 div { class: "detail-tab-content",
                     if selected_tab == DetailTab::Info {
-                        div { class: "detail-tracker-row",
-                            div { class: "detail-tracker-field",
-                                label { "Status" }
+                        div { class: "detail-info-tracker",
+                            div { class: "detail-tracker-status",
                                 Dropdown {
                                     options: {
                                         let mut opts = vec![DropdownOption::new("none", "No status")];
@@ -275,32 +276,13 @@ pub fn DetailView(
                                     },
                                 }
                             }
-                            div { class: "detail-tracker-field",
-                                label { "Score" }
-                                Dropdown {
-                                    options: vec![
-                                        DropdownOption::new("none", "No score"),
-                                        DropdownOption::with_sublabel("10", "★ 10", "Masterpiece"),
-                                        DropdownOption::with_sublabel("9", "★ 9", "Great"),
-                                        DropdownOption::with_sublabel("8", "★ 8", "Very Good"),
-                                        DropdownOption::with_sublabel("7", "★ 7", "Good"),
-                                        DropdownOption::with_sublabel("6", "★ 6", "Fine"),
-                                        DropdownOption::with_sublabel("5", "★ 5", "Average"),
-                                        DropdownOption::with_sublabel("4", "★ 4", "Bad"),
-                                        DropdownOption::with_sublabel("3", "★ 3", "Very Bad"),
-                                        DropdownOption::with_sublabel("2", "★ 2", "Horrible"),
-                                        DropdownOption::with_sublabel("1", "★ 1", "Appalling"),
-                                    ],
-                                    selected_value: vn.rating.map(|r| r.to_string()).unwrap_or_else(|| "none".to_string()),
-                                    on_select: move |val: String| {
-                                        let rating = if val == "none" {
-                                            None
-                                        } else {
-                                            val.parse::<u8>().ok()
-                                        };
-                                        on_rating_change.call((vn.id, rating));
-                                    },
-                                }
+                            CrystalRatingPicker {
+                                scope_id: format!("detail-{}", vn.id),
+                                rating: vn.rating,
+                                compact: true,
+                                on_change: move |next_rating| {
+                                    on_rating_change.call((vn.id, next_rating));
+                                },
                             }
                         }
                         div { class: "detail-section-header tags-header",

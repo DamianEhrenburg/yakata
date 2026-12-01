@@ -12,7 +12,6 @@ fn should_flip_up(trigger_top: f64, trigger_bottom: f64, viewport_height: f64) -
 pub struct DropdownOption {
     pub value: String,
     pub label: String,
-    pub sublabel: Option<String>,
 }
 
 impl DropdownOption {
@@ -20,19 +19,6 @@ impl DropdownOption {
         Self {
             value: value.into(),
             label: label.into(),
-            sublabel: None,
-        }
-    }
-
-    pub fn with_sublabel(
-        value: impl Into<String>,
-        label: impl Into<String>,
-        sublabel: impl Into<String>,
-    ) -> Self {
-        Self {
-            value: value.into(),
-            label: label.into(),
-            sublabel: Some(sublabel.into()),
         }
     }
 }
@@ -49,11 +35,11 @@ pub fn Dropdown(
     let mut trigger_node = use_signal(|| None::<Rc<MountedData>>);
     let force_up = class.split_whitespace().any(|token| token == "drop-up");
 
-    let selected_opt = options.iter().find(|opt| opt.value == selected_value);
-    let current_label = selected_opt
+    let current_label = options
+        .iter()
+        .find(|opt| opt.value == selected_value)
         .map(|opt| opt.label.clone())
         .unwrap_or_else(|| selected_value.clone());
-    let current_sublabel = selected_opt.and_then(|opt| opt.sublabel.clone());
     let drop_up_active = force_up || *open_upward.read();
 
     rsx! {
@@ -113,9 +99,6 @@ pub fn Dropdown(
                 },
                 span { class: "dropdown-label",
                     span { class: "dropdown-label-main", "{current_label}" }
-                    if let Some(sub) = current_sublabel {
-                        span { class: "dropdown-label-sub", "{sub}" }
-                    }
                 }
                 svg {
                     class: if *is_open.read() { "dropdown-chevron open" } else { "dropdown-chevron" },
@@ -161,9 +144,6 @@ pub fn Dropdown(
                                         }
                                     },
                                     span { class: "dropdown-item-main", "{opt.label}" }
-                                    if let Some(sub) = opt.sublabel.as_ref() {
-                                        span { class: "dropdown-item-sub", "{sub}" }
-                                    }
                                 }
                             }
                         }

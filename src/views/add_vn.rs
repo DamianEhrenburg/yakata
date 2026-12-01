@@ -1,6 +1,6 @@
 use crate::models::{LaunchMode, NovelStatus};
 use crate::views::dropdown::{Dropdown, DropdownOption};
-use crate::views::icons::{CloseIcon, ScoreCrystalBadgeIcon, SortArrowIcon};
+use crate::views::icons::{CloseIcon, CrystalRatingPicker, ScoreCrystalBadgeIcon, SortArrowIcon};
 use crate::vndb::{VndbSearchResult, VndbSortOrder, search_vns};
 use dioxus::prelude::*;
 
@@ -68,25 +68,6 @@ pub fn AddVnForm(
         .map(|s| s.key())
         .unwrap_or("none")
         .to_string();
-
-    let score_options = vec![
-        DropdownOption::new("none", "No score"),
-        DropdownOption::with_sublabel("10", "★ 10", "Masterpiece"),
-        DropdownOption::with_sublabel("9", "★ 9", "Great"),
-        DropdownOption::with_sublabel("8", "★ 8", "Very Good"),
-        DropdownOption::with_sublabel("7", "★ 7", "Good"),
-        DropdownOption::with_sublabel("6", "★ 6", "Fine"),
-        DropdownOption::with_sublabel("5", "★ 5", "Average"),
-        DropdownOption::with_sublabel("4", "★ 4", "Bad"),
-        DropdownOption::with_sublabel("3", "★ 3", "Very Bad"),
-        DropdownOption::with_sublabel("2", "★ 2", "Horrible"),
-        DropdownOption::with_sublabel("1", "★ 1", "Appalling"),
-    ];
-
-    let current_score_val = match *selected_rating.read() {
-        Some(r) => r.to_string(),
-        None => "none".to_string(),
-    };
 
     let sort_options = vec![
         DropdownOption::new("searchrank", "Relevance"),
@@ -161,28 +142,24 @@ pub fn AddVnForm(
                     if *title_has_error.read() {
                         p { class: "field-error", "A title is required" }
                     }
-                    div { class: "add-vn-form-row",
-                        div { class: "add-vn-field-group",
-                            span { class: "add-vn-field-label", "Status" }
-                            Dropdown {
-                                options: status_options,
-                                selected_value: current_status_val,
-                                on_select: move |val: String| {
-                                    selected_status.set(NovelStatus::from_key(&val));
-                                },
-                            }
+                    div { class: "add-vn-field-group",
+                        span { class: "add-vn-field-label", "Status" }
+                        Dropdown {
+                            options: status_options,
+                            selected_value: current_status_val,
+                            on_select: move |val: String| {
+                                selected_status.set(NovelStatus::from_key(&val));
+                            },
                         }
-                        div { class: "add-vn-field-group",
-                            span { class: "add-vn-field-label", "Score" }
-                            Dropdown {
-                                class: "score-dropdown",
-                                options: score_options,
-                                selected_value: current_score_val,
-                                on_select: move |val: String| {
-                                    let rating = if val == "none" { None } else { val.parse::<u8>().ok() };
-                                    selected_rating.set(rating);
-                                },
-                            }
+                    }
+                    div { class: "add-vn-field-group",
+                        span { class: "add-vn-field-label", "Score" }
+                        CrystalRatingPicker {
+                            scope_id: "add-vn".to_string(),
+                            rating: *selected_rating.read(),
+                            on_change: move |next_rating| {
+                                selected_rating.set(next_rating);
+                            },
                         }
                     }
                     div { class: "add-vn-field-group",
