@@ -193,8 +193,14 @@ pub struct LaunchOptions {
 
 pub fn launch_executable(options: LaunchOptions) -> Result<Option<Child>, io::Error> {
     let path = PathBuf::from(&options.executable_path);
+    if options.launch_mode == LaunchMode::Native && !path.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Executable not found: {}", path.display()),
+        ));
+    }
+
     let working_directory = path.parent().map(Path::to_path_buf);
-    let (stdout_log, stderr_log) = open_launch_log(options.launch_log_path)?;
     let parsed_args = split_launch_arguments(&options.launch_arguments);
 
     match options.launch_mode {
@@ -202,8 +208,20 @@ pub fn launch_executable(options: LaunchOptions) -> Result<Option<Child>, io::Er
             let mut command = if cfg!(target_os = "windows") && options.run_with_locale_emulator {
                 let leproc = options
                     .leproc_path
+                    .filter(|s| !s.trim().is_empty())
                     .or_else(detect_leproc_path)
-                    .unwrap_or_else(|| "LEProc.exe".to_string());
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "Locale Emulator (LEProc.exe) not found; configure it in Settings",
+                        )
+                    })?;
+                if !Path::new(&leproc).is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("LEProc.exe not found: {leproc}"),
+                    ));
+                }
                 let mut cmd = host_command(leproc, options.launch_environment, working_directory);
                 cmd.arg("-run");
                 cmd.arg(path.to_string_lossy().to_string());
@@ -218,10 +236,12 @@ pub fn launch_executable(options: LaunchOptions) -> Result<Option<Child>, io::Er
                 cmd.args(&parsed_args);
                 cmd
             };
+            let (stdout_log, stderr_log) = open_launch_log(options.launch_log_path)?;
             attach_launch_log(&mut command, stdout_log, stderr_log);
             Ok(Some(command.spawn()?))
         }
         LaunchMode::Wine => {
+            let (stdout_log, stderr_log) = open_launch_log(options.launch_log_path)?;
             let wine_command = options.wine_binary.unwrap_or_else(|| "wine".to_string());
             let mut environment = options.launch_environment;
             if let Some(prefix) = options.wine_prefix {
@@ -238,6 +258,7 @@ pub fn launch_executable(options: LaunchOptions) -> Result<Option<Child>, io::Er
             Ok(Some(command.spawn()?))
         }
         LaunchMode::Proton => {
+            let (stdout_log, stderr_log) = open_launch_log(options.launch_log_path)?;
             let mut environment = options.launch_environment;
             if let Some(prefix) = options.wine_prefix {
                 environment.push(("WINEPREFIX".to_string(), prefix));
@@ -282,6 +303,7 @@ pub fn launch_executable(options: LaunchOptions) -> Result<Option<Child>, io::Er
                 crate::system::open_url(&format!("steam://rungameid/{app_id}"))?;
                 Ok(None)
             } else {
+                let (stdout_log, stderr_log) = open_launch_log(options.launch_log_path)?;
                 let mut command =
                     host_command("steam".to_string(), options.launch_environment, working_directory);
                 command.arg("-applaunch").arg(app_id.to_string());
@@ -482,5 +504,27 @@ mod tests {
         assert!(parse_launch_environment("NO_EQUALS".to_string()).is_err());
         assert!(parse_launch_environment("=value".to_string()).is_err());
         assert!(parse_launch_environment("BAD KEY=1".to_string()).is_err());
+    }
+
+    #[test]
+    fn test_launch_executable_rejects_missing_native_exe() {
+        let missing = std::env::temp_dir().join("yakata_missing_game_12345.exe");
+        let err = launch_executable(LaunchOptions {
+            executable_path: missing.to_string_lossy().to_string(),
+            launch_mode: LaunchMode::Native,
+            steam_app_id: None,
+            wine_binary: None,
+            wine_prefix: None,
+            wine_locale: None,
+            proton_path: None,
+            umu_game_id: "umu-default".to_string(),
+            launch_arguments: String::new(),
+            launch_environment: Vec::new(),
+            launch_log_path: None,
+            run_with_locale_emulator: true,
+            leproc_path: None,
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 }

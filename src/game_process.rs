@@ -26,7 +26,7 @@ pub fn wait_for_game_exit(
 
     let started_at = Instant::now();
     let mut last_tick = Instant::now();
-    let mut accumulated_seconds: u64 = 0;
+    let mut accumulated = std::time::Duration::ZERO;
     let mut seen_game_process = false;
 
     loop {
@@ -61,18 +61,18 @@ pub fn wait_for_game_exit(
         let is_running = child_running || folder_running;
 
         if is_running {
-            let tick_secs = if delta > MAX_TICK_DELTA {
-                POLL_INTERVAL.as_secs()
+            let tick = if delta > MAX_TICK_DELTA {
+                POLL_INTERVAL
             } else {
-                delta.as_secs()
+                delta
             };
-            accumulated_seconds = accumulated_seconds.saturating_add(tick_secs);
+            accumulated = accumulated.saturating_add(tick);
         } else if seen_game_process || started_at.elapsed() >= startup_grace {
             break;
         }
     }
 
-    Ok(accumulated_seconds)
+    Ok(accumulated.as_secs())
 }
 
 fn normalize_path(path: &str) -> String {

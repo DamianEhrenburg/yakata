@@ -56,6 +56,7 @@ pub fn YakataCrystalIcon(
     rsx! {
         svg {
             class: "yakata-crystal-svg",
+            "aria-hidden": "true",
             width: "{width}",
             height: "{size}",
             view_box: "4 0 16 24",
@@ -220,6 +221,7 @@ pub fn ScoreCrystalBadgeIcon(#[props(default = 16)] size: u32) -> Element {
     rsx! {
         svg {
             class: "score-crystal-badge-icon",
+            "aria-hidden": "true",
             width: "{width}",
             height: "{size}",
             view_box: "4.5 0.5 15 23",
@@ -253,6 +255,7 @@ pub fn BookmarkRibbonIcon(
     rsx! {
         svg {
             class: if filled { "bookmark-ribbon-svg active" } else { "bookmark-ribbon-svg" },
+            "aria-hidden": "true",
             width: "{width}",
             height: "{height}",
             view_box: "0 0 20 26",
@@ -272,12 +275,13 @@ pub fn BookmarkRibbonIcon(
 pub fn BookmarkActionIcon(filled: bool, #[props(default = 14)] size: u32) -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "{size}",
             height: "{size}",
             view_box: "0 0 24 24",
             fill: if filled { "currentColor" } else { "none" },
             stroke: "currentColor",
-            stroke_width: "1.9",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             path { d: "m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" }
@@ -289,12 +293,13 @@ pub fn BookmarkActionIcon(filled: bool, #[props(default = 14)] size: u32) -> Ele
 pub fn EditIcon(#[props(default = 14)] size: u32) -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "{size}",
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.9",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             path { d: "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" }
@@ -307,12 +312,13 @@ pub fn EditIcon(#[props(default = 14)] size: u32) -> Element {
 pub fn CloseIcon(#[props(default = 13)] size: u32) -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "{size}",
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "2.1",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             path { d: "M18 6 6 18" }
@@ -325,12 +331,13 @@ pub fn CloseIcon(#[props(default = 13)] size: u32) -> Element {
 pub fn PlusIcon(#[props(default = 14)] size: u32) -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "{size}",
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "2.1",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             path { d: "M5 12h14" }
@@ -343,12 +350,13 @@ pub fn PlusIcon(#[props(default = 14)] size: u32) -> Element {
 pub fn MinusIcon(#[props(default = 14)] size: u32) -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "{size}",
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "2.1",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             path { d: "M5 12h14" }
@@ -360,12 +368,13 @@ pub fn MinusIcon(#[props(default = 14)] size: u32) -> Element {
 pub fn SortArrowIcon(descending: bool, #[props(default = 15)] size: u32) -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "{size}",
             height: "{size}",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "2.1",
+            stroke_width: "2",
             stroke_linecap: "round",
             stroke_linejoin: "round",
             if descending {
@@ -380,15 +389,50 @@ pub fn SortArrowIcon(descending: bool, #[props(default = 15)] size: u32) -> Elem
 }
 
 #[component]
+pub fn ChevronDownIcon(open: bool) -> Element {
+    rsx! {
+        svg {
+            class: if open { "dropdown-chevron open" } else { "dropdown-chevron" },
+            "aria-hidden": "true",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "m6 9 6 6 6-6" }
+        }
+    }
+}
+
+#[component]
+pub fn MoreDotsIcon(#[props(default = 18)] size: u32) -> Element {
+    rsx! {
+        svg {
+            "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "currentColor",
+            circle { cx: "5", cy: "12", r: "1.8" }
+            circle { cx: "12", cy: "12", r: "1.8" }
+            circle { cx: "19", cy: "12", r: "1.8" }
+        }
+    }
+}
+
+#[component]
 pub fn WindowMinIcon() -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "11",
             height: "11",
             view_box: "0 0 12 12",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.2",
+            stroke_width: "1.25",
+            stroke_linecap: "round",
             line { x1: "2", y1: "6", x2: "10", y2: "6" }
         }
     }
@@ -398,12 +442,14 @@ pub fn WindowMinIcon() -> Element {
 pub fn WindowMaxIcon() -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "11",
             height: "11",
             view_box: "0 0 12 12",
             fill: "none",
             stroke: "currentColor",
-            stroke_width: "1.2",
+            stroke_width: "1.25",
+            stroke_linecap: "round",
             rect { x: "2.2", y: "2.2", width: "7.6", height: "7.6" }
         }
     }
@@ -413,6 +459,7 @@ pub fn WindowMaxIcon() -> Element {
 pub fn WindowCloseIcon() -> Element {
     rsx! {
         svg {
+            "aria-hidden": "true",
             width: "11",
             height: "11",
             view_box: "0 0 12 12",

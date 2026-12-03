@@ -1,6 +1,10 @@
+#[cfg(target_os = "linux")]
 use std::env;
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 ///a wine runner detected on the system
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +26,7 @@ pub struct SteamPrefix {
     pub path: String,
 }
 ///finds wine runners
+#[cfg(target_os = "linux")]
 pub fn detect_wine_runners() -> Vec<WineRunner> {
     let mut runners = Vec::new();
     add_path_wine_runners(&mut runners);
@@ -40,7 +45,14 @@ pub fn detect_wine_runners() -> Vec<WineRunner> {
     }
     runners
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn detect_wine_runners() -> Vec<WineRunner> {
+    Vec::new()
+}
+
 ///find proton runners
+#[cfg(target_os = "linux")]
 pub fn detect_proton_runners() -> Vec<ProtonRunner> {
     let mut runners = Vec::new();
     let home_dir = match host_home_dir() {
@@ -62,7 +74,14 @@ pub fn detect_proton_runners() -> Vec<ProtonRunner> {
     }
     runners
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn detect_proton_runners() -> Vec<ProtonRunner> {
+    Vec::new()
+}
+
 ///find wine prefixes made by steam
+#[cfg(target_os = "linux")]
 pub fn detect_steam_prefixes() -> Vec<SteamPrefix> {
     let mut prefixes = Vec::new();
     let home_dir = match host_home_dir() {
@@ -81,6 +100,13 @@ pub fn detect_steam_prefixes() -> Vec<SteamPrefix> {
     prefixes.sort_by(|left, right| left.app_id.cmp(&right.app_id));
     prefixes
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn detect_steam_prefixes() -> Vec<SteamPrefix> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
 fn add_runners_from_directory(runners: &mut Vec<WineRunner>, directory: &Path) {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -105,6 +131,7 @@ fn add_runners_from_directory(runners: &mut Vec<WineRunner>, directory: &Path) {
         );
     }
 }
+#[cfg(target_os = "linux")]
 fn add_proton_runners_from_directory(runners: &mut Vec<ProtonRunner>, directory: &Path) {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -129,6 +156,7 @@ fn add_proton_runners_from_directory(runners: &mut Vec<ProtonRunner>, directory:
         }
     }
 }
+#[cfg(target_os = "linux")]
 fn add_path_wine_runners(runners: &mut Vec<WineRunner>) {
     if env::var_os("FLATPAK_ID").is_some() {
         let output = match Command::new("flatpak-spawn")
@@ -183,6 +211,7 @@ fn add_path_wine_runners(runners: &mut Vec<WineRunner>) {
         }
     }
 }
+#[cfg(target_os = "linux")]
 fn add_runner_if_missing(runners: &mut Vec<WineRunner>, runner: WineRunner) {
     let already_exists = runners
         .iter()
@@ -191,6 +220,7 @@ fn add_runner_if_missing(runners: &mut Vec<WineRunner>, runner: WineRunner) {
         runners.push(runner);
     }
 }
+#[cfg(target_os = "linux")]
 fn add_steam_prefixes_from_directory(prefixes: &mut Vec<SteamPrefix>, directory: &Path) {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -219,6 +249,7 @@ fn add_steam_prefixes_from_directory(prefixes: &mut Vec<SteamPrefix>, directory:
     }
 }
 ///returns the real home dir when running flatpak
+#[cfg(target_os = "linux")]
 fn host_home_dir() -> Option<PathBuf> {
     if env::var_os("FLATPAK_ID").is_none() {
         return env::var_os("HOME").map(PathBuf::from);
@@ -238,6 +269,7 @@ fn host_home_dir() -> Option<PathBuf> {
     }
 }
 ///get the steam game name from the .acf file for use in prefix stuff
+#[cfg(target_os = "linux")]
 fn steam_game_name(compatdata_directory: &Path, app_id: &str) -> Option<String> {
     let steamapps_directory = compatdata_directory.parent()?.parent()?;
     let manifest_path = steamapps_directory.join(format!("appmanifest_{app_id}.acf"));

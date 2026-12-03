@@ -83,6 +83,9 @@ pub fn format_discord_route(name: &str) -> String {
         return String::new();
     }
     let lower = trimmed.to_lowercase();
+    let has_arc_word = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "arc");
     let already_qualified = lower.contains("route")
         || lower.contains("ending")
         || lower.ends_with(" end")
@@ -90,7 +93,7 @@ pub fn format_discord_route(name: &str) -> String {
         || lower.contains("episode")
         || lower.starts_with("ep.")
         || lower.starts_with("ch.")
-        || lower.contains("arc");
+        || has_arc_word;
 
     if already_qualified {
         trimmed.to_string()
@@ -112,6 +115,8 @@ mod tests {
         assert_eq!(format_discord_route("Bad Ending 1"), "Bad Ending 1");
         assert_eq!(format_discord_route("Chapter 3"), "Chapter 3");
         assert_eq!(format_discord_route("Episode 1: Onikakushi"), "Episode 1: Onikakushi");
+        assert_eq!(format_discord_route("Arcueid"), "Arcueid Route");
+        assert_eq!(format_discord_route("Zero Arc"), "Zero Arc");
         assert_eq!(format_discord_route("   "), "");
     }
 }

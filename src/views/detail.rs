@@ -1,10 +1,11 @@
-use crate::models::{LaunchMode, NovelStatus, PlaySession, StoryRoute, VisualNovel};
+use crate::models::{LaunchMode, NovelStatus, StoryRoute, VisualNovel};
 use crate::views::dropdown::{Dropdown, DropdownOption};
 use crate::views::library::{cover_source, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
 use super::icons::{
-    BookmarkActionIcon, CloseIcon, CrystalRatingPicker, EditIcon, MinusIcon, PlusIcon,
+    BookmarkActionIcon, CloseIcon, CrystalRatingPicker, EditIcon, MinusIcon, MoreDotsIcon,
+    PlusIcon,
 };
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
@@ -130,7 +131,6 @@ pub fn DetailView(
         .sum();
     let total_playtime_text = format_playtime(total_playtime_seconds);
     let release_year = extract_release_year(vn.released.as_deref()).map(str::to_string);
-    let last_played = latest_played_date(&vn.play_sessions);
     let cover_src = cover_source(vn.clone());
     let vndb_url = if let Some(ref vid) = vn.vndb_id {
         format!("https://vndb.org/{vid}")
@@ -206,13 +206,9 @@ pub fn DetailView(
                     div { class: "detail-title-bar",
                         div { class: "detail-title-main",
                             h2 { "{vn.title}" }
-                            div { class: "detail-meta-line",
-                                if let Some(ref year) = release_year {
+                            if let Some(ref year) = release_year {
+                                div { class: "detail-meta-line",
                                     span { class: "detail-meta-item", "{year}" }
-                                }
-                                span { class: "detail-meta-item", "{total_playtime_text}" }
-                                if let Some(ref last_played_text) = last_played {
-                                    span { class: "detail-meta-item", "{last_played_text}" }
                                 }
                             }
                         }
@@ -369,9 +365,7 @@ pub fn DetailView(
                                                     },
 
                                                     onkeydown: move |event| {
-                                                        let pressed_key = event.key().to_string();
-
-                                                        if pressed_key == "Enter" {
+                                                        if event.key() == Key::Enter {
                                                             let typed_tag = new_tag_text.read().trim().to_string();
 
                                                             if typed_tag.is_empty() || typed_tag.chars().count() > 30 {
@@ -390,7 +384,7 @@ pub fn DetailView(
 
                                                             new_tag_text.set(String::new());
                                                             tag_editor_is_open.set(false);
-                                                        } else if pressed_key == "Escape" {
+                                                        } else if event.key() == Key::Escape {
                                                             new_tag_text.set(String::new());
                                                             tag_editor_is_open.set(false);
                                                         }
@@ -408,6 +402,7 @@ pub fn DetailView(
                                             class: "tag-add-button",
                                             r#type: "button",
                                             title: "Add tag",
+                                            aria_label: "Add tag",
                                             onclick: move |_| {
                                                 tag_editor_is_open.set(true);
                                             },
@@ -421,7 +416,9 @@ pub fn DetailView(
                         h3 { "Description" }
                         button {
                             class: "section-action-btn",
+                            r#type: "button",
                             title: if *description_is_editing.read() { "Close editor" } else { "Edit description" },
+                            aria_label: if *description_is_editing.read() { "Close description editor" } else { "Edit description" },
                             onmousedown: move |event: MouseEvent| {
                                 if *description_is_editing.read() {
                                     event.prevent_default();
@@ -453,6 +450,12 @@ pub fn DetailView(
                             textarea {
                                 class: "detail-desc-input",
                                 value: "{description_value}",
+                                onmounted: move |evt| {
+                                    let node = evt.data();
+                                    spawn(async move {
+                                        let _ = node.set_focus(true).await;
+                                    });
+                                },
                                 oninput: move |event| {
                                     description_draft.set(event.value());
                                 },
@@ -478,7 +481,9 @@ pub fn DetailView(
                         h3 { "Notes" }
                         button {
                             class: "section-action-btn",
+                            r#type: "button",
                             title: if *notes_is_editing.read() { "Close editor" } else { "Edit notes" },
+                            aria_label: if *notes_is_editing.read() { "Close notes editor" } else { "Edit notes" },
                             onmousedown: move |event: MouseEvent| {
                                 if *notes_is_editing.read() {
                                     event.prevent_default();
@@ -511,6 +516,12 @@ pub fn DetailView(
                             textarea {
                                 class: "notes-input",
                                 value: "{notes_value}",
+                                onmounted: move |evt| {
+                                    let node = evt.data();
+                                    spawn(async move {
+                                        let _ = node.set_focus(true).await;
+                                    });
+                                },
                                 oninput: move |event| {
                                     notes_draft.set(event.value());
                                 },
@@ -530,10 +541,11 @@ pub fn DetailView(
                 }
                 if selected_tab == DetailTab::Launch {
                     h3 { "Launch" }
-                    label {
-                        "Executable path"
+                    div { class: "detail-field-group",
+                        label { class: "detail-field-label", r#for: "detail-executable-path", "Executable path" }
                         div { class: "add-vn-input-browse-row",
                             input {
+                                id: "detail-executable-path",
                                 value: "{executable_path_value}",
                                 placeholder: "Optional: path to game .exe",
                                 oninput: move |event| {
@@ -579,7 +591,7 @@ pub fn DetailView(
                         }
                     }
                     div { class: "launch-selector",
-                        label { "Launch mode" }
+                        span { class: "detail-field-label", "Launch mode" }
                         {
                             let mut launch_opts = vec![DropdownOption::new("native", "Native")];
                             if cfg!(target_os = "linux") {
@@ -647,11 +659,12 @@ pub fn DetailView(
                         }
                         if launch_settings_open {
                             div { class: "wine-settings",
-                                h3 { "Wine Settings" }
+                                h3 { "Wine settings" }
                                 if vn.launch_mode == LaunchMode::Wine {
-                                    label {
-                                        "Wine binary / runner"
+                                    div { class: "detail-field-group",
+                                        label { class: "detail-field-label", r#for: "detail-wine-binary", "Wine binary / runner" }
                                         select {
+                                            id: "detail-wine-binary",
                                             onchange: move |event| {
                                                 let binary_path = event.value();
                                                 wine_binary_draft.set(binary_path.clone());
@@ -681,6 +694,7 @@ pub fn DetailView(
                                         }
                                         button {
                                             class: "fp-button",
+                                            r#type: "button",
                                             onclick: move |_| {
                                                 crate::views::spawn_file_dialog(
                                                     || AsyncFileDialog::new().pick_file(),
@@ -874,7 +888,7 @@ pub fn DetailView(
                                     }
                                 }
                                 label {
-                                    "Environment Variables"
+                                    "Environment variables"
                                     textarea {
                                         class: "launch-env-input",
                                         placeholder: "KEY=VALUE, one per line",
@@ -908,7 +922,9 @@ pub fn DetailView(
                         h3 { "Play sessions" }
                         button {
                             class: "section-action-btn",
+                            r#type: "button",
                             title: if *add_session_open.read() { "Cancel adding session" } else { "Add play session" },
+                            aria_label: if *add_session_open.read() { "Cancel adding session" } else { "Add play session" },
                             onclick: move |_| {
                                 let next = !*add_session_open.read();
                                 add_session_open.set(next);
@@ -956,6 +972,7 @@ pub fn DetailView(
                             div { class: "add-session-actions",
                                 button {
                                     class: "add-session-save-btn",
+                                    r#type: "button",
                                     onclick: move |_| {
                                         let h: u64 = add_session_hours.read().parse().unwrap_or(0).min(9999);
                                         let m: u64 = add_session_minutes.read().parse().unwrap_or(0).min(59);
@@ -974,6 +991,7 @@ pub fn DetailView(
                                 }
                                 button {
                                     class: "add-session-cancel-btn",
+                                    r#type: "button",
                                     onclick: move |_| {
                                         add_session_open.set(false);
                                     },
@@ -997,7 +1015,9 @@ pub fn DetailView(
                                     span { class: "session-duration", "{format_session_duration(session.duration_seconds)}" }
                                     button {
                                         class: "session-delete-button",
+                                        r#type: "button",
                                         title: "Delete session",
+                                        aria_label: "Delete session",
                                         onclick: move |_| {
                                             on_delete_play_session.call((vn.id, idx));
                                         },
@@ -1038,37 +1058,29 @@ pub fn DetailView(
                                     },
                                     onkeydown: move |event: KeyboardEvent| {
                                         if event.key() == Key::Enter {
-                                            let route_name = new_route_name.read().trim().to_string();
-                                            if route_name.is_empty() {
-                                                route_error_message.set(Some("Route name is required.".to_string()));
-                                                return;
-                                            }
-                                            if existing_routes_for_key.iter().any(|r| r.name.trim().eq_ignore_ascii_case(&route_name)) {
-                                                route_error_message.set(Some("A route with this name already exists.".to_string()));
-                                                return;
-                                            }
-                                            route_error_message.set(None);
-                                            on_route_add.call((vn.id, route_name));
-                                            new_route_name.set(String::new());
+                                            try_submit_route(
+                                                vn.id,
+                                                &existing_routes_for_key,
+                                                new_route_name,
+                                                route_error_message,
+                                                on_route_add,
+                                            );
                                         }
                                     },
                                 }
                                 button {
                                     class: "route-add-btn",
+                                    r#type: "button",
                                     title: "Add route",
+                                    aria_label: "Add route",
                                     onclick: move |_| {
-                                        let route_name = new_route_name.read().trim().to_string();
-                                        if route_name.is_empty() {
-                                            route_error_message.set(Some("Route name is required.".to_string()));
-                                            return;
-                                        }
-                                        if existing_routes_for_click.iter().any(|r| r.name.trim().eq_ignore_ascii_case(&route_name)) {
-                                            route_error_message.set(Some("A route with this name already exists.".to_string()));
-                                            return;
-                                        }
-                                        route_error_message.set(None);
-                                        on_route_add.call((vn.id, route_name));
-                                        new_route_name.set(String::new());
+                                        try_submit_route(
+                                            vn.id,
+                                            &existing_routes_for_click,
+                                            new_route_name,
+                                            route_error_message,
+                                            on_route_add,
+                                        );
                                     },
                                     PlusIcon { size: 12 }
                                 }
@@ -1152,7 +1164,8 @@ pub fn DetailView(
                             },
                             tabindex: "-1",
                             onkeydown: move |evt| {
-                                if evt.key().to_string() == "Escape" && *more_menu_open.read() {
+                                if evt.key() == Key::Escape && *more_menu_open.read() {
+                                    evt.stop_propagation();
                                     more_menu_open.set(false);
                                 }
                             },
@@ -1167,15 +1180,7 @@ pub fn DetailView(
                                     e.stop_propagation();
                                     more_menu_open.toggle();
                                 },
-                                svg {
-                                    width: "18",
-                                    height: "18",
-                                    view_box: "0 0 24 24",
-                                    fill: "currentColor",
-                                    circle { cx: "5", cy: "12", r: "1.8" }
-                                    circle { cx: "12", cy: "12", r: "1.8" }
-                                    circle { cx: "19", cy: "12", r: "1.8" }
-                                }
+                                MoreDotsIcon { size: 18 }
                             }
                             if *more_menu_open.read() {
                                 div {
@@ -1228,7 +1233,7 @@ pub fn DetailView(
                                                 );
                                             },
                                             if cfg!(target_os = "windows") {
-                                                "Run auxiliary .exe"
+                                                "Run helper .exe"
                                             } else {
                                                 "Run .exe inside prefix"
                                             }
@@ -1274,14 +1279,6 @@ fn extract_release_year(released: Option<&str>) -> Option<&str> {
     } else {
         None
     }
-}
-
-fn latest_played_date(play_sessions: &[PlaySession]) -> Option<String> {
-    play_sessions
-        .iter()
-        .filter_map(|s| chrono::DateTime::parse_from_rfc3339(&s.started_at).ok())
-        .max()
-        .map(|dt| dt.format("%b %d, %Y").to_string())
 }
 
 fn format_started_at(started_at: String) -> String {
@@ -1391,6 +1388,7 @@ fn SpoilerText(parts: Vec<DescriptionPart>) -> Element {
         rsx! {
             button {
                 class: "spoiler-text hidden",
+                r#type: "button",
                 onclick: move |_| {
                     is_revealed.set(true);
                 },
@@ -1398,6 +1396,30 @@ fn SpoilerText(parts: Vec<DescriptionPart>) -> Element {
             }
         }
     }
+}
+
+fn try_submit_route(
+    vn_id: u64,
+    existing_routes: &[StoryRoute],
+    mut new_route_name: Signal<String>,
+    mut route_error_message: Signal<Option<String>>,
+    on_route_add: EventHandler<(u64, String)>,
+) {
+    let route_name = new_route_name.read().trim().to_string();
+    if route_name.is_empty() {
+        route_error_message.set(Some("Route name is required".to_string()));
+        return;
+    }
+    if existing_routes
+        .iter()
+        .any(|r| r.name.trim().eq_ignore_ascii_case(&route_name))
+    {
+        route_error_message.set(Some("Route already exists".to_string()));
+        return;
+    }
+    route_error_message.set(None);
+    on_route_add.call((vn_id, route_name));
+    new_route_name.set(String::new());
 }
 
 #[component]
@@ -1455,6 +1477,7 @@ fn RouteItem(
                 class: "route-delete-button",
                 r#type: "button",
                 title: "Delete route",
+                aria_label: "Delete route {route_name}",
                 onclick: move |_| {
                     on_route_delete.call((vn_id, route_name_for_delete.clone()));
                 },
@@ -1466,8 +1489,7 @@ fn RouteItem(
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_release_year, format_playtime, latest_played_date};
-    use crate::models::PlaySession;
+    use super::{extract_release_year, format_playtime};
 
     #[test]
     fn test_format_playtime_matches_session_units() {
@@ -1486,35 +1508,5 @@ mod tests {
         assert_eq!(extract_release_year(Some("TBA")), None);
         assert_eq!(extract_release_year(Some("99")), None);
         assert_eq!(extract_release_year(None), None);
-    }
-
-    #[test]
-    fn test_latest_played_date_picks_most_recent_valid_session() {
-        assert_eq!(latest_played_date(&[]), None);
-
-        let sessions = vec![
-            PlaySession {
-                vn_id: 1,
-                started_at: "2026-09-01T10:00:00Z".to_string(),
-                duration_seconds: 120,
-                notes: None,
-            },
-            PlaySession {
-                vn_id: 1,
-                started_at: "invalid-date".to_string(),
-                duration_seconds: 60,
-                notes: None,
-            },
-            PlaySession {
-                vn_id: 1,
-                started_at: "2026-10-15T18:30:00+03:00".to_string(),
-                duration_seconds: 300,
-                notes: None,
-            },
-        ];
-        assert_eq!(
-            latest_played_date(&sessions).as_deref(),
-            Some("Oct 15, 2026")
-        );
     }
 }

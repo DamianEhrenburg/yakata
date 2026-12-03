@@ -1,3 +1,5 @@
+use super::icons::ChevronDownIcon;
+use dioxus::html::input_data::keyboard_types::Key;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -51,12 +53,15 @@ pub fn Dropdown(
             },
             tabindex: "-1",
             onkeydown: move |evt| {
-                if evt.key().to_string() == "Escape" && *is_open.read() {
+                if evt.key() == Key::Escape && *is_open.read() {
+                    evt.stop_propagation();
                     is_open.set(false);
                 }
             },
             button {
                 r#type: "button",
+                aria_haspopup: "listbox",
+                aria_expanded: if *is_open.read() { "true" } else { "false" },
                 class: if *is_open.read() {
                     format!("dropdown-trigger open val-{selected_value}")
                 } else {
@@ -80,13 +85,27 @@ pub fn Dropdown(
                     spawn(async move {
                         let flip_up = if let Some(node) = node_opt {
                             let rect = node.get_client_rect().await.ok();
-                            let viewport_h = document::eval("return window.innerHeight;")
-                                .join::<f64>()
-                                .await
-                                .ok();
-                            match (rect, viewport_h) {
-                                (Some(r), Some(vh)) => {
-                                    should_flip_up(r.origin.y, r.origin.y + r.size.height, vh)
+                            let bounds = document::eval(
+                                r#"
+                                const el = document.activeElement?.closest('.custom-dropdown') || null;
+                                const scroller = el ? el.closest('.detail-scroll, .add-vn-panel') : null;
+                                if (scroller) {
+                                    const sr = scroller.getBoundingClientRect();
+                                    return [Math.max(0, sr.top), Math.min(window.innerHeight, sr.bottom)];
+                                }
+                                return [0, window.innerHeight];
+                                "#,
+                            )
+                            .join::<(f64, f64)>()
+                            .await
+                            .ok();
+                            match (rect, bounds) {
+                                (Some(r), Some((bound_top, bound_bottom))) => {
+                                    should_flip_up(
+                                        r.origin.y - bound_top,
+                                        r.origin.y + r.size.height - bound_top,
+                                        bound_bottom - bound_top,
+                                    )
                                 }
                                 _ => false,
                             }
@@ -100,16 +119,7 @@ pub fn Dropdown(
                 span { class: "dropdown-label",
                     span { class: "dropdown-label-main", "{current_label}" }
                 }
-                svg {
-                    class: if *is_open.read() { "dropdown-chevron open" } else { "dropdown-chevron" },
-                    view_box: "0 0 24 24",
-                    fill: "none",
-                    stroke: "currentColor",
-                    stroke_width: "2.2",
-                    stroke_linecap: "round",
-                    stroke_linejoin: "round",
-                    path { d: "m6 9 6 6 6-6" }
-                }
+                ChevronDownIcon { open: *is_open.read() }
             }
             if *is_open.read() {
                 div {
@@ -122,7 +132,9 @@ pub fn Dropdown(
                         is_open.set(false);
                     },
                 }
-                div { class: "dropdown-menu",
+                div {
+                    class: "dropdown-menu",
+                    role: "listbox",
                     for opt in options {
                         {
                             let val = opt.value.clone();
@@ -133,7 +145,10 @@ pub fn Dropdown(
                                 format!("dropdown-item val-{val}")
                             };
                             rsx! {
-                                div {
+                                button {
+                                    r#type: "button",
+                                    role: "option",
+                                    aria_selected: if is_selected { "true" } else { "false" },
                                     class: "{item_class}",
                                     onclick: {
                                         let val = val.clone();
