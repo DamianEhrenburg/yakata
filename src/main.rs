@@ -21,6 +21,7 @@ use logs::{launch_logs_dir, new_launch_log_path, update_latest_launch_log};
 use models::{
     AppNotification, AppSettings, LaunchMode, LibraryFilterMode, LibrarySortMode,
     NotificationLevel, NovelStatus, PlaySession, StoryRoute, VisualNovel, default_umu_game_id,
+    reorder_custom_ids,
 };
 use storage::{
     yakata_data_dir, load_library, load_settings, save_library,
@@ -28,7 +29,8 @@ use storage::{
 };
 use system::{is_flatpak_document_portal_path, open_folder, umu_launcher_is_available};
 use views::{
-    AddVnForm, DetailView, Dropdown, DropdownOption, LibraryView, NewVN, SettingsView,
+    AddVnForm, DetailView, Dropdown, DropdownOption, DroppedFileKind, LibraryView, NewVN,
+    PendingAddPayload, SettingsView, classify_dropped_paths, extract_dropped_paths,
     invalidate_cover_cache, local_path_to_data_url,
     icons::{BookmarkActionIcon, CloseIcon, PlusIcon, SortArrowIcon, WindowCloseIcon, WindowMaxIcon, WindowMinIcon},
 };
@@ -207,6 +209,7 @@ fn App() -> Element {
 
     let mut search_query = use_signal(String::new);
     let mut show_add_form = use_signal(|| false);
+    let mut pending_add_drop = use_signal(|| None::<PendingAddPayload>);
 
     let mut library_sort_mode = use_signal(|| saved_library_sort_mode);
     let selected_sort_mode = library_sort_mode.read().clone();
@@ -217,6 +220,7 @@ fn App() -> Element {
     let current_shelf = active_shelf.read().clone();
 
     let mut search_input_node = use_signal(|| None::<Rc<MountedData>>);
+    let mut add_button_node = use_signal(|| None::<Rc<MountedData>>);
     let mut focus_search_pending = use_signal(|| false);
     let mut cache_stats_rev = use_signal(|| 0u64);
 
@@ -423,45 +427,17 @@ fn App() -> Element {
         .collect();
     drop(vns_guard);
 
-    match selected_sort_mode {
-        LibrarySortMode::Added => {
-            if is_sort_descending {
-                filtered_vns.sort_by_key(|a| std::cmp::Reverse(a.id));
-            } else {
-                filtered_vns.sort_by_key(|a| a.id);
-            }
-        }
-        LibrarySortMode::RatingDesc => {
-            if is_sort_descending {
-                filtered_vns.sort_by_key(|a| std::cmp::Reverse(a.rating.unwrap_or(0)));
-            } else {
-                filtered_vns.sort_by_key(|a| a.rating.unwrap_or(0));
-            }
-        }
-        LibrarySortMode::TitleAsc | LibrarySortMode::TitleDesc => {
-            if is_sort_descending {
-                filtered_vns.sort_by_cached_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
-            } else {
-                filtered_vns.sort_by_cached_key(|a| a.title.to_lowercase());
-            }
-        }
-        LibrarySortMode::LastPlayed => {
-            if is_sort_descending {
-                filtered_vns.sort_by_cached_key(|a| std::cmp::Reverse(latest_played_at(a)));
-            } else {
-                filtered_vns.sort_by_cached_key(latest_played_at);
-            }
-        }
-        LibrarySortMode::MostPlaytime => {
-            if is_sort_descending {
-                filtered_vns.sort_by_cached_key(|a| std::cmp::Reverse(total_playtime_seconds(a)));
-            } else {
-                filtered_vns.sort_by_cached_key(total_playtime_seconds);
-            }
-        }
-    }
+    let current_custom_order = settings.read().custom_order.clone();
+    sort_vns_slice(
+        &mut filtered_vns,
+        &selected_sort_mode,
+        is_sort_descending,
+        &current_custom_order,
+    );
 
+    let visible_vn_ids: Vec<u64> = filtered_vns.iter().map(|vn| vn.id).collect();
     let is_filtered_empty = filtered_vns.is_empty();
+    let is_add_open = *show_add_form.read();
     let shelf_heading = shelf_title(&current_shelf).to_string();
 
     let desktop = dioxus::desktop::window();
@@ -505,6 +481,33 @@ fn App() -> Element {
         main {
             class: "app-frame",
             tabindex: "-1",
+            ondragover: move |evt| {
+                evt.prevent_default();
+            },
+            ondrop: move |evt| {
+                evt.prevent_default();
+                if *show_add_form.read() || *current_view.read() != AppView::Library {
+                    return;
+                }
+                if let Some(kind) = classify_dropped_paths(&extract_dropped_paths(&evt)) {
+                    let payload = match kind {
+                        DroppedFileKind::Executable(exe) => PendingAddPayload {
+                            executable_path: Some(exe),
+                            ..Default::default()
+                        },
+                        DroppedFileKind::Image(img) => PendingAddPayload {
+                            cover_path: Some(img),
+                            ..Default::default()
+                        },
+                        DroppedFileKind::Folder(folder) => PendingAddPayload {
+                            folder_path: Some(folder),
+                            ..Default::default()
+                        },
+                    };
+                    pending_add_drop.set(Some(payload));
+                    show_add_form.set(true);
+                }
+            },
             onkeydown: move |evt| {
                 let mod_pressed = evt.modifiers().contains(Modifiers::CONTROL)
                     || evt.modifiers().contains(Modifiers::META);
@@ -525,6 +528,12 @@ fn App() -> Element {
                     }
                 } else if evt.key() == Key::Escape && *show_add_form.read() {
                     show_add_form.set(false);
+                    pending_add_drop.set(None);
+                    if let Some(node) = add_button_node.read().clone() {
+                        spawn(async move {
+                            let _ = node.set_focus(true).await;
+                        });
+                    }
                 }
             },
 
@@ -551,7 +560,9 @@ fn App() -> Element {
 
             div { class: "ambient-overlay" }
 
-            div { class: "win-titlebar",
+            div {
+                class: "win-titlebar",
+                inert: if is_add_open { Some("") } else { None::<&str> },
 
                 div {
                     class: "win-drag-region",
@@ -601,7 +612,9 @@ fn App() -> Element {
                 }
             }
 
-            div { class: "app-body",
+            div {
+                class: "app-body",
+                inert: if is_add_open { Some("") } else { None::<&str> },
 
                 aside { class: "sidebar",
 
@@ -750,22 +763,12 @@ fn App() -> Element {
                                                 DropdownOption::new("rating", "Rating"),
                                                 DropdownOption::new("last-played", "Last played"),
                                                 DropdownOption::new("most-playtime", "Playtime"),
+                                                DropdownOption::new("custom", "Custom"),
                                             ],
-                                            selected_value: match selected_sort_mode {
-                                                LibrarySortMode::Added => "added",
-                                                LibrarySortMode::RatingDesc => "rating",
-                                                LibrarySortMode::TitleAsc | LibrarySortMode::TitleDesc => "title",
-                                                LibrarySortMode::LastPlayed => "last-played",
-                                                LibrarySortMode::MostPlaytime => "most-playtime",
-                                            }.to_string(),
+                                            selected_value: selected_sort_mode.key().to_string(),
                                             on_select: move |val: String| {
-                                                let (sort_mode, default_desc) = match val.as_str() {
-                                                    "rating" => (LibrarySortMode::RatingDesc, true),
-                                                    "title" => (LibrarySortMode::TitleAsc, false),
-                                                    "last-played" => (LibrarySortMode::LastPlayed, true),
-                                                    "most-playtime" => (LibrarySortMode::MostPlaytime, true),
-                                                    _ => (LibrarySortMode::Added, true),
-                                                };
+                                                let (sort_mode, default_desc) =
+                                                    LibrarySortMode::from_key_with_default_desc(&val);
 
                                                 sort_descending.set(default_desc);
                                                 library_sort_mode.set(sort_mode.clone());
@@ -778,8 +781,21 @@ fn App() -> Element {
                                         button {
                                             class: "topbar-sort-direction-btn",
                                             r#type: "button",
-                                            title: if is_sort_descending { "Sort descending" } else { "Sort ascending" },
-                                            aria_label: if is_sort_descending { "Sort descending" } else { "Sort ascending" },
+                                            disabled: selected_sort_mode == LibrarySortMode::Custom,
+                                            title: if selected_sort_mode == LibrarySortMode::Custom {
+                                                "Custom order uses manual arrangement"
+                                            } else if is_sort_descending {
+                                                "Sort descending"
+                                            } else {
+                                                "Sort ascending"
+                                            },
+                                            aria_label: if selected_sort_mode == LibrarySortMode::Custom {
+                                                "Custom order"
+                                            } else if is_sort_descending {
+                                                "Sort descending"
+                                            } else {
+                                                "Sort ascending"
+                                            },
                                             onclick: move |_| {
                                                 let new_dir = !*sort_descending.read();
                                                 sort_descending.set(new_dir);
@@ -819,7 +835,11 @@ fn App() -> Element {
                                         class: "topbar-add-button",
                                         r#type: "button",
                                         title: "Add visual novel",
+                                        onmounted: move |evt| {
+                                            add_button_node.set(Some(evt.data()));
+                                        },
                                         onclick: move |_| {
+                                            pending_add_drop.set(None);
                                             let next_value = !*show_add_form.read();
                                             show_add_form.set(next_value);
                                         },
@@ -861,129 +881,6 @@ fn App() -> Element {
                                     }
                                 }
 
-                                if *show_add_form.read() {
-                                    div {
-                                        class: "add-vn-overlay",
-                                        onmousedown: move |_| show_add_form.set(false),
-                                        div {
-                                            class: "add-vn-modal",
-                                            role: "dialog",
-                                            aria_modal: "true",
-                                            aria_label: "Add visual novel",
-                                            onmousedown: move |e| e.stop_propagation(),
-                                            AddVnForm {
-                                                blur_nsfw: settings.read().blur_nsfw,
-                                                existing_titles: vns.read().iter().map(|vn| vn.title.clone()).collect(),
-                                                existing_vndb_ids: vns.read().iter().filter_map(|vn| vn.vndb_id.clone()).collect(),
-                                                on_close: move |_| {
-                                                    show_add_form.set(false);
-                                                },
-
-                                                on_add: move |new_vn: NewVN| {
-                                                    let is_duplicate_title = vns.read().iter().any(|vn| vn.title.trim().eq_ignore_ascii_case(new_vn.title.trim()));
-                                                    let is_duplicate_id = new_vn.vndb_id.as_ref().is_some_and(|id| {
-                                                        vns.read().iter().any(|vn| vn.vndb_id.as_deref() == Some(id.as_str()))
-                                                    });
-                                                    if is_duplicate_title || is_duplicate_id {
-                                                        notification.set(Some(AppNotification {
-                                                            level: NotificationLevel::Warning,
-                                                            message: format!("\"{}\" is already in your library", new_vn.title),
-                                                        }));
-                                                        return;
-                                                    }
-
-                                                    let next_id = vns
-                                                        .read()
-                                                        .iter()
-                                                        .map(|vn| vn.id)
-                                                        .max()
-                                                        .unwrap_or(0)
-                                                        + 1;
-
-                                                    let cover_url = new_vn.cover_url.clone();
-
-                                                    let new_vn = VisualNovel {
-                                                        id: next_id,
-                                                        title: new_vn.title,
-                                                        cover_url: new_vn.cover_url,
-                                                        description: new_vn.description,
-                                                        is_favourite: false,
-                                                        tags: new_vn.tags,
-                                                        cover_path: new_vn.cover_path,
-                                                        executable_path: new_vn.executable_path,
-                                                        launch_mode: new_vn.launch_mode,
-                                                        steam_app_id: new_vn.steam_app_id,
-                                                        wine_binary: None,
-                                                        wine_prefix: None,
-                                                        wine_locale: None,
-                                                        launch_arguments: String::new(),
-                                                        launch_environment: String::new(),
-                                                        proton_path: None,
-                                                        umu_game_id: default_umu_game_id(),
-                                                        notes: String::new(),
-                                                        routes: Vec::new(),
-                                                        active_route: None,
-                                                        play_sessions: Vec::new(),
-                                                        status: new_vn.status,
-                                                        rating: new_vn.rating,
-                                                        vndb_id: new_vn.vndb_id,
-                                                        released: new_vn.released,
-                                                        game_folder: None,
-                                                        run_with_locale_emulator: new_vn.run_with_locale_emulator,
-                                                        is_nsfw: new_vn.is_nsfw,
-                                                    };
-
-                                                    vns.write().push(new_vn);
-
-                                                    if let Some(cover_url) = cover_url {
-                                                        let expected_url = cover_url.clone();
-                                                        let mut vns_for_cover = vns;
-                                                        let mut cache_stats_rev_for_add = cache_stats_rev;
-
-                                                        spawn(async move {
-                                                            match cache_cover_image(next_id, cover_url).await {
-                                                                Ok(cover_path) => {
-                                                                    invalidate_cover_cache(&cover_path);
-                                                                    let mut updated = false;
-                                                                    for vn in vns_for_cover
-                                                                        .write()
-                                                                        .iter_mut()
-                                                                    {
-                                                                        if vn.id == next_id
-                                                                            && vn.cover_url.as_deref() == Some(expected_url.as_str())
-                                                                            && vn.cover_path.is_none()
-                                                                        {
-                                                                            vn.cover_path = Some(cover_path.clone());
-                                                                            updated = true;
-                                                                            break;
-                                                                        }
-                                                                    }
-                                                                    if updated {
-                                                                        save_vns_or_log(
-                                                                            &vns_for_cover,
-                                                                            "Could not save cached cover path".to_string(),
-                                                                        );
-                                                                    }
-                                                                    let next_rev = *cache_stats_rev_for_add.peek() + 1;
-                                                                    cache_stats_rev_for_add.set(next_rev);
-                                                                }
-
-                                                                Err(error) => {
-                                                                    eprintln!("Could not cache cover image: {error}");
-                                                                }
-                                                            }
-                                                        });
-                                                    }
-
-                                                    save_vns_or_log(&vns, "Could not save library".to_string());
-
-                                                    show_add_form.set(false);
-                                                },
-                                            }
-                                        }
-                                    }
-                                }
-
                                 LibraryView {
                                     vns: filtered_vns,
                                     total_vns_count,
@@ -993,6 +890,27 @@ fn App() -> Element {
 
                                     on_select: move |id| {
                                         selected_vn_id.set(Some(id));
+                                    },
+
+                                    on_reorder: move |(dragged_id, before_id): (u64, Option<u64>)| {
+                                        let mut all_sorted = vns.read().clone();
+                                        let cur_mode = library_sort_mode.read().clone();
+                                        let cur_desc = *sort_descending.read();
+                                        let cur_custom = settings.read().custom_order.clone();
+                                        sort_vns_slice(&mut all_sorted, &cur_mode, cur_desc, &cur_custom);
+                                        let all_ordered_ids: Vec<u64> = all_sorted.iter().map(|vn| vn.id).collect();
+                                        let new_order = reorder_custom_ids(
+                                            &all_ordered_ids,
+                                            &visible_vn_ids,
+                                            dragged_id,
+                                            before_id,
+                                        );
+                                        settings.write().custom_order = new_order;
+                                        settings.write().library_sort_mode = LibrarySortMode::Custom;
+                                        settings.write().library_sort_descending = false;
+                                        library_sort_mode.set(LibrarySortMode::Custom);
+                                        sort_descending.set(false);
+                                        save_settings_or_log(&settings);
                                     },
 
                                     on_launch: move |id| {
@@ -1412,6 +1330,10 @@ fn App() -> Element {
                                                 }
                                             }
                                             vns.write().retain(|vn| vn.id != id);
+                                            if settings.read().custom_order.contains(&id) {
+                                                settings.write().custom_order.retain(|&item_id| item_id != id);
+                                                save_settings_or_log(&settings);
+                                            }
 
                                             if selected_vn_id_value == Some(id) {
                                                 selected_vn_id.set(None);
@@ -1921,6 +1843,157 @@ fn App() -> Element {
 
             }
 
+            if is_add_open {
+                div {
+                    class: "add-vn-overlay",
+                    onmousedown: move |_| {
+                        show_add_form.set(false);
+                        pending_add_drop.set(None);
+                        if let Some(node) = add_button_node.read().clone() {
+                            spawn(async move {
+                                let _ = node.set_focus(true).await;
+                            });
+                        }
+                    },
+                    div {
+                        class: "add-vn-modal",
+                        role: "dialog",
+                        aria_modal: "true",
+                        aria_labelledby: "add-vn-dialog-title",
+                        onmousedown: move |e| e.stop_propagation(),
+                        AddVnForm {
+                            blur_nsfw: settings.read().blur_nsfw,
+                            existing_titles: vns.read().iter().map(|vn| vn.title.clone()).collect(),
+                            existing_vndb_ids: vns.read().iter().filter_map(|vn| vn.vndb_id.clone()).collect(),
+                            initial_drop: pending_add_drop.read().clone(),
+                            on_close: move |_| {
+                                show_add_form.set(false);
+                                pending_add_drop.set(None);
+                                if let Some(node) = add_button_node.read().clone() {
+                                    spawn(async move {
+                                        let _ = node.set_focus(true).await;
+                                    });
+                                }
+                            },
+                            on_add: move |new_vn: NewVN| {
+                                let is_duplicate_title = vns
+                                    .read()
+                                    .iter()
+                                    .any(|vn| vn.title.trim().eq_ignore_ascii_case(new_vn.title.trim()));
+                                let is_duplicate_id = new_vn.vndb_id.as_ref().is_some_and(|id| {
+                                    vns.read().iter().any(|vn| vn.vndb_id.as_deref() == Some(id.as_str()))
+                                });
+                                if is_duplicate_title || is_duplicate_id {
+                                    notification.set(Some(AppNotification {
+                                        level: NotificationLevel::Warning,
+                                        message: format!("\"{}\" is already in your library", new_vn.title),
+                                    }));
+                                    return;
+                                }
+
+                                let next_id = vns
+                                    .read()
+                                    .iter()
+                                    .map(|vn| vn.id)
+                                    .max()
+                                    .unwrap_or(0)
+                                    + 1;
+
+                                let cover_url = new_vn.cover_url.clone();
+
+                                let new_vn = VisualNovel {
+                                    id: next_id,
+                                    title: new_vn.title,
+                                    cover_url: new_vn.cover_url,
+                                    description: new_vn.description,
+                                    is_favourite: false,
+                                    tags: new_vn.tags,
+                                    cover_path: new_vn.cover_path,
+                                    executable_path: new_vn.executable_path,
+                                    launch_mode: new_vn.launch_mode,
+                                    steam_app_id: new_vn.steam_app_id,
+                                    wine_binary: None,
+                                    wine_prefix: None,
+                                    wine_locale: None,
+                                    launch_arguments: String::new(),
+                                    launch_environment: String::new(),
+                                    proton_path: None,
+                                    umu_game_id: default_umu_game_id(),
+                                    notes: String::new(),
+                                    routes: Vec::new(),
+                                    active_route: None,
+                                    play_sessions: Vec::new(),
+                                    status: new_vn.status,
+                                    rating: new_vn.rating,
+                                    vndb_id: new_vn.vndb_id,
+                                    released: new_vn.released,
+                                    developer: new_vn.developer,
+                                    vndb_length_minutes: new_vn.vndb_length_minutes,
+                                    game_folder: None,
+                                    run_with_locale_emulator: new_vn.run_with_locale_emulator,
+                                    is_nsfw: new_vn.is_nsfw,
+                                };
+
+                                vns.write().push(new_vn);
+                                if settings.read().library_sort_mode == LibrarySortMode::Custom
+                                    || !settings.read().custom_order.is_empty()
+                                {
+                                    settings.write().custom_order.insert(0, next_id);
+                                    save_settings_or_log(&settings);
+                                }
+
+                                if let Some(cover_url) = cover_url {
+                                    let expected_url = cover_url.clone();
+                                    let mut vns_for_cover = vns;
+                                    let mut cache_stats_rev_for_add = cache_stats_rev;
+
+                                    spawn(async move {
+                                        match cache_cover_image(next_id, cover_url).await {
+                                            Ok(cover_path) => {
+                                                invalidate_cover_cache(&cover_path);
+                                                let mut updated = false;
+                                                for vn in vns_for_cover.write().iter_mut() {
+                                                    if vn.id == next_id
+                                                        && vn.cover_url.as_deref() == Some(expected_url.as_str())
+                                                        && vn.cover_path.is_none()
+                                                    {
+                                                        vn.cover_path = Some(cover_path.clone());
+                                                        updated = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if updated {
+                                                    save_vns_or_log(
+                                                        &vns_for_cover,
+                                                        "Could not save cached cover path".to_string(),
+                                                    );
+                                                }
+                                                let next_rev = *cache_stats_rev_for_add.peek() + 1;
+                                                cache_stats_rev_for_add.set(next_rev);
+                                            }
+
+                                            Err(error) => {
+                                                eprintln!("Could not cache cover image: {error}");
+                                            }
+                                        }
+                                    });
+                                }
+
+                                save_vns_or_log(&vns, "Could not save library".to_string());
+
+                                show_add_form.set(false);
+                                pending_add_drop.set(None);
+                                if let Some(node) = add_button_node.read().clone() {
+                                    spawn(async move {
+                                        let _ = node.set_focus(true).await;
+                                    });
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+
             if let Some(active_notification) = notification.read().clone() {
                 div {
                     class: match active_notification.level {
@@ -2272,6 +2345,68 @@ fn total_playtime_seconds(vn: &VisualNovel) -> u64 {
         .sum()
 }
 
+fn sort_vns_slice(
+    vns: &mut [VisualNovel],
+    mode: &LibrarySortMode,
+    descending: bool,
+    custom_order: &[u64],
+) {
+    match mode {
+        LibrarySortMode::Added => {
+            if descending {
+                vns.sort_by_key(|a| std::cmp::Reverse(a.id));
+            } else {
+                vns.sort_by_key(|a| a.id);
+            }
+        }
+        LibrarySortMode::RatingDesc => {
+            if descending {
+                vns.sort_by_key(|a| std::cmp::Reverse(a.rating.unwrap_or(0)));
+            } else {
+                vns.sort_by_key(|a| a.rating.unwrap_or(0));
+            }
+        }
+        LibrarySortMode::TitleAsc | LibrarySortMode::TitleDesc => {
+            if descending {
+                vns.sort_by_cached_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
+            } else {
+                vns.sort_by_cached_key(|a| a.title.to_lowercase());
+            }
+        }
+        LibrarySortMode::LastPlayed => {
+            if descending {
+                vns.sort_by_cached_key(|a| std::cmp::Reverse(latest_played_at(a)));
+            } else {
+                vns.sort_by_cached_key(latest_played_at);
+            }
+        }
+        LibrarySortMode::MostPlaytime => {
+            if descending {
+                vns.sort_by_cached_key(|a| std::cmp::Reverse(total_playtime_seconds(a)));
+            } else {
+                vns.sort_by_cached_key(total_playtime_seconds);
+            }
+        }
+        LibrarySortMode::Custom => {
+            let order_map: std::collections::HashMap<u64, usize> = custom_order
+                .iter()
+                .enumerate()
+                .map(|(idx, &id)| (id, idx))
+                .collect();
+            vns.sort_by(|a, b| {
+                let pos_a = order_map.get(&a.id).copied();
+                let pos_b = order_map.get(&b.id).copied();
+                match (pos_a, pos_b) {
+                    (Some(ia), Some(ib)) => ia.cmp(&ib),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => b.id.cmp(&a.id),
+                }
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2361,5 +2496,17 @@ mod tests {
             &LibraryFilterMode::Favourites,
             Some("Drama"),
         ));
+    }
+
+    #[test]
+    fn test_sort_vns_slice_custom_order_preserves_manual_and_appends_new() {
+        let mut vns = vec![
+            VisualNovel { id: 1, title: "Alpha".to_string(), ..Default::default() },
+            VisualNovel { id: 2, title: "Beta".to_string(), ..Default::default() },
+            VisualNovel { id: 3, title: "Gamma".to_string(), ..Default::default() },
+        ];
+        sort_vns_slice(&mut vns, &LibrarySortMode::Custom, false, &[2, 1]);
+        let ids: Vec<u64> = vns.iter().map(|vn| vn.id).collect();
+        assert_eq!(ids, vec![2, 1, 3]);
     }
 }

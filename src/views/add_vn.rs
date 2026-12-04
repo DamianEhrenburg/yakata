@@ -1,8 +1,18 @@
 use crate::models::{LaunchMode, NovelStatus};
 use crate::views::dropdown::{Dropdown, DropdownOption};
-use crate::views::icons::{CloseIcon, CrystalRatingPicker, ScoreCrystalBadgeIcon, SortArrowIcon};
-use crate::vndb::{VndbSearchResult, VndbSortOrder, search_vns};
+use crate::views::icons::{
+    CloseIcon, CrystalRatingPicker, PlusIcon, ScoreCrystalBadgeIcon, SortArrowIcon,
+};
+use crate::views::{
+    DroppedFileKind, PendingAddPayload, classify_dropped_paths, extract_dropped_paths,
+    find_primary_executable_in_folder, launch_mode_options, local_path_to_data_url,
+};
+use crate::vndb::{
+    VndbSearchResult, VndbSortOrder, format_vndb_developers, is_vndb_result_nsfw, search_vns,
+};
+use dioxus::html::input_data::keyboard_types::Key;
 use dioxus::prelude::*;
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewVN {
@@ -13,6 +23,8 @@ pub struct NewVN {
     pub tags: Vec<String>,
     pub vndb_id: Option<String>,
     pub released: Option<String>,
+    pub developer: Option<String>,
+    pub vndb_length_minutes: Option<u32>,
     pub status: Option<NovelStatus>,
     pub rating: Option<u8>,
     pub is_nsfw: bool,
@@ -22,14 +34,43 @@ pub struct NewVN {
     pub steam_app_id: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddTab {
+    Single,
+    Folder,
+    VndbList,
+}
+
+impl AddTab {
+    fn next(self) -> Self {
+        match self {
+            Self::Single => Self::Folder,
+            Self::Folder => Self::VndbList,
+            Self::VndbList => Self::Single,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Single => Self::VndbList,
+            Self::Folder => Self::Single,
+            Self::VndbList => Self::Folder,
+        }
+    }
+}
+
 #[component]
 pub fn AddVnForm(
     blur_nsfw: bool,
     existing_titles: Vec<String>,
     existing_vndb_ids: Vec<String>,
+    initial_drop: Option<PendingAddPayload>,
     on_add: EventHandler<NewVN>,
     on_close: EventHandler<()>,
 ) -> Element {
+    let mut active_tab = use_signal(|| AddTab::Single);
+    let mut is_drop_active = use_signal(|| false);
+
     let mut title = use_signal(String::new);
     let mut description = use_signal(String::new);
     let mut cover_path = use_signal(|| None::<String>);
@@ -51,11 +92,73 @@ pub fn AddVnForm(
     let search_results: Signal<Vec<VndbSearchResult>> = use_signal(Vec::new);
     let mut search_message = use_signal(String::new);
     let mut title_has_error = use_signal(|| false);
+    let mut title_error_message = use_signal(|| None::<String>);
     let mut loaded_result_id = use_signal(|| None::<String>);
     let mut loaded_released = use_signal(|| None::<String>);
+    let mut loaded_developer = use_signal(|| None::<String>);
+    let mut loaded_length_minutes = use_signal(|| None::<u32>);
     let search_request_id = use_signal(|| 0u64);
+
+    let mut scan_folder_path = use_signal(String::new);
+    let mut vndb_list_user_id = use_signal(String::new);
+    let mut vndb_list_token = use_signal(String::new);
+
+    let initial_drop_applied = use_signal(|| false);
+    if !*initial_drop_applied.peek() {
+        let mut applied = initial_drop_applied;
+        applied.set(true);
+        if let Some(payload) = initial_drop {
+            if let Some(cover) = payload.cover_path {
+                cover_path.set(Some(cover));
+                cover_url.set(None);
+            }
+            if let Some(exe) = payload.executable_path {
+                executable_path.set(Some(exe.clone()));
+                if let Some(inferred) = infer_title_from_executable_path(&exe) {
+                    title.set(inferred.clone());
+                    vndb_query.set(inferred.clone());
+                    execute_vndb_search(
+                        inferred,
+                        *vndb_sort.peek(),
+                        *sort_reverse.peek(),
+                        search_request_id,
+                        search_message,
+                        search_results,
+                        loaded_result_id,
+                    );
+                }
+            }
+            if let Some(folder) = payload.folder_path {
+                let path = Path::new(&folder);
+                if let Some(exe) = find_primary_executable_in_folder(path) {
+                    let exe_str = exe.to_string_lossy().to_string();
+                    executable_path.set(Some(exe_str.clone()));
+                    if let Some(inferred) = infer_title_from_executable_path(&exe_str) {
+                        title.set(inferred.clone());
+                        vndb_query.set(inferred.clone());
+                        execute_vndb_search(
+                            inferred,
+                            *vndb_sort.peek(),
+                            *sort_reverse.peek(),
+                            search_request_id,
+                            search_message,
+                            search_results,
+                            loaded_result_id,
+                        );
+                    }
+                } else {
+                    scan_folder_path.set(folder);
+                    active_tab.set(AddTab::Folder);
+                }
+            }
+        }
+    }
+
     let message_text = search_message.read().clone();
     let results_to_show = search_results.read().clone();
+    let results_total = results_to_show.len();
+    let current_tab = *active_tab.read();
+    let is_steam_mode = *launch_mode.read() == LaunchMode::Steam;
 
     let mut status_options = vec![DropdownOption::new("none", "No status")];
     status_options.extend(
@@ -84,113 +187,173 @@ pub fn AddVnForm(
     }
     .to_string();
 
-    let mut launch_mode_options = vec![DropdownOption::new("native", "Native")];
-    if cfg!(target_os = "linux") {
-        launch_mode_options.push(DropdownOption::new("wine", "Wine"));
-        launch_mode_options.push(DropdownOption::new("proton", "Proton"));
-    }
-    launch_mode_options.push(DropdownOption::new("steam", "Steam"));
+    let launch_opts = launch_mode_options();
+    let current_launch_mode_val = launch_mode.read().key().to_string();
 
-    let current_launch_mode_val = match *launch_mode.read() {
-        LaunchMode::Native => "native",
-        LaunchMode::Wine => "wine",
-        LaunchMode::Proton => "proton",
-        LaunchMode::Steam => "steam",
-    }
-    .to_string();
+    let preview_cover_src = cover_path_text
+        .as_deref()
+        .and_then(local_path_to_data_url)
+        .or_else(|| cover_url.read().clone());
+    let preview_cover_class = if blur_nsfw && *loaded_is_nsfw.read() {
+        "add-vn-thumb-img nsfw-blur"
+    } else {
+        "add-vn-thumb-img"
+    };
 
     rsx! {
         section {
-            class: "add-vn-panel",
-            tabindex: "0",
+            class: if *is_drop_active.read() { "add-vn-panel drop-active" } else { "add-vn-panel" },
+            tabindex: "-1",
             onkeydown: move |evt| {
-                if evt.key().to_string() == "Escape" {
+                if evt.key() == Key::Escape {
+                    evt.stop_propagation();
                     on_close.call(());
                 }
             },
+            ondragover: move |evt| {
+                evt.prevent_default();
+                evt.stop_propagation();
+                is_drop_active.set(true);
+            },
+            ondragleave: move |_| {
+                is_drop_active.set(false);
+            },
+            ondrop: move |evt| {
+                evt.prevent_default();
+                evt.stop_propagation();
+                is_drop_active.set(false);
+                let paths = extract_dropped_paths(&evt);
+                match classify_dropped_paths(&paths) {
+                    Some(DroppedFileKind::Image(path_str)) => {
+                        cover_path.set(Some(path_str));
+                        cover_url.set(None);
+                        active_tab.set(AddTab::Single);
+                    }
+                    Some(DroppedFileKind::Executable(path_str)) => {
+                        if *launch_mode.read() == LaunchMode::Steam {
+                            launch_mode.set(LaunchMode::Native);
+                        }
+                        executable_path.set(Some(path_str.clone()));
+                        active_tab.set(AddTab::Single);
+                        if title.read().trim().is_empty()
+                            && let Some(inferred) = infer_title_from_executable_path(&path_str)
+                        {
+                            title.set(inferred.clone());
+                            vndb_query.set(inferred.clone());
+                            title_has_error.set(false);
+                            title_error_message.set(None);
+                            execute_vndb_search(
+                                inferred,
+                                *vndb_sort.read(),
+                                *sort_reverse.read(),
+                                search_request_id,
+                                search_message,
+                                search_results,
+                                loaded_result_id,
+                            );
+                        }
+                    }
+                    Some(DroppedFileKind::Folder(folder_str)) => {
+                        if current_tab == AddTab::Folder {
+                            scan_folder_path.set(folder_str);
+                        } else if let Some(exe) = find_primary_executable_in_folder(Path::new(&folder_str)) {
+                            let path_str = exe.to_string_lossy().to_string();
+                            if *launch_mode.read() == LaunchMode::Steam {
+                                launch_mode.set(LaunchMode::Native);
+                            }
+                            executable_path.set(Some(path_str.clone()));
+                            if title.read().trim().is_empty()
+                                && let Some(inferred) = infer_title_from_executable_path(&path_str)
+                            {
+                                title.set(inferred.clone());
+                                vndb_query.set(inferred.clone());
+                                title_has_error.set(false);
+                                title_error_message.set(None);
+                                execute_vndb_search(
+                                    inferred,
+                                    *vndb_sort.read(),
+                                    *sort_reverse.read(),
+                                    search_request_id,
+                                    search_message,
+                                    search_results,
+                                    loaded_result_id,
+                                );
+                            }
+                        } else {
+                            scan_folder_path.set(folder_str);
+                            active_tab.set(AddTab::Folder);
+                        }
+                    }
+                    None => {}
+                }
+            },
+
             div { class: "add-vn-header",
-                h2 { "Add VN" }
+                div { class: "add-vn-header-left",
+                    h1 { id: "add-vn-dialog-title", "Add visual novel" }
+                    div {
+                        class: "add-vn-tabs",
+                        role: "tablist",
+                        aria_label: "Add modes",
+                        onkeydown: move |evt| {
+                            if evt.key() == Key::ArrowRight {
+                                evt.prevent_default();
+                                active_tab.set(current_tab.next());
+                            } else if evt.key() == Key::ArrowLeft {
+                                evt.prevent_default();
+                                active_tab.set(current_tab.prev());
+                            }
+                        },
+                        button {
+                            class: if current_tab == AddTab::Single { "add-vn-tab active" } else { "add-vn-tab" },
+                            r#type: "button",
+                            role: "tab",
+                            aria_selected: if current_tab == AddTab::Single { "true" } else { "false" },
+                            onclick: move |_| active_tab.set(AddTab::Single),
+                            "Single title"
+                        }
+                        button {
+                            class: if current_tab == AddTab::Folder { "add-vn-tab active" } else { "add-vn-tab" },
+                            r#type: "button",
+                            role: "tab",
+                            aria_selected: if current_tab == AddTab::Folder { "true" } else { "false" },
+                            onclick: move |_| active_tab.set(AddTab::Folder),
+                            "Scan folder"
+                        }
+                        button {
+                            class: if current_tab == AddTab::VndbList { "add-vn-tab active" } else { "add-vn-tab" },
+                            r#type: "button",
+                            role: "tab",
+                            aria_selected: if current_tab == AddTab::VndbList { "true" } else { "false" },
+                            onclick: move |_| active_tab.set(AddTab::VndbList),
+                            "VNDB list"
+                        }
+                    }
+                }
                 button {
                     class: "add-vn-close",
-                    aria_label: "Close add VN form",
-                    onclick: move |_| {
-                        on_close.call(());
-                    },
+                    r#type: "button",
+                    aria_label: "Close dialog",
+                    onclick: move |_| on_close.call(()),
                     CloseIcon { size: 15 }
                 }
             }
-            div { class: "add-vn-body-grid",
-                div { class: "add-vn-form-col",
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Title" }
-                        input {
-                            class: if *title_has_error.read() { "field-invalid" } else { "" },
-                            value: "{title}",
-                            placeholder: "Novel title",
-                            oninput: move |event| {
-                                let value = event.value();
-                                if !value.trim().is_empty() {
-                                    title_has_error.set(false);
-                                }
-                                if vndb_query.read().is_empty() {
-                                    vndb_query.set(value.clone());
-                                }
-                                title.set(value);
-                            },
-                        }
-                    }
-                    if *title_has_error.read() {
-                        p { class: "field-error", "A title is required" }
-                    }
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Status" }
-                        Dropdown {
-                            options: status_options,
-                            selected_value: current_status_val,
-                            on_select: move |val: String| {
-                                selected_status.set(NovelStatus::from_key(&val));
-                            },
-                        }
-                    }
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Score" }
-                        CrystalRatingPicker {
-                            scope_id: "add-vn".to_string(),
-                            rating: *selected_rating.read(),
-                            on_change: move |next_rating| {
-                                selected_rating.set(next_rating);
-                            },
-                        }
-                    }
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Tags" }
-                        input {
-                            value: "{current_tags_text}",
-                            placeholder: "Action, Romance, Sci-Fi",
-                            oninput: move |event| {
-                                tags_text.set(event.value());
-                            },
-                        }
-                    }
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Cover path" }
-                        div { class: "add-vn-input-browse-row",
-                            input {
-                                value: cover_path_text.clone().unwrap_or_default(),
-                                placeholder: "Optional: local image path",
-                                oninput: move |event| {
-                                    let value = event.value();
-                                    if value.trim().is_empty() {
-                                        cover_path.set(None);
-                                    } else {
-                                        cover_path.set(Some(value));
-                                        cover_url.set(None);
-                                    }
-                                },
-                            }
+
+            if current_tab == AddTab::Single {
+                div {
+                    class: if results_total == 0 {
+                        "add-vn-body-grid"
+                    } else {
+                        "add-vn-body-grid has-results"
+                    },
+                    role: "tabpanel",
+                    div { class: "add-vn-form-col",
+                        div { class: "add-vn-hero-row",
                             button {
-                                class: "add-vn-browse-btn",
+                                class: "add-vn-thumb-picker",
                                 r#type: "button",
+                                title: "Choose or drop local cover image",
+                                aria_label: "Choose local cover image",
                                 onclick: move |_| {
                                     crate::views::spawn_file_dialog(
                                         || {
@@ -205,155 +368,297 @@ pub fn AddVnForm(
                                         },
                                     );
                                 },
-                                "Browse"
+                                if let Some(ref src) = preview_cover_src {
+                                    img {
+                                        class: "{preview_cover_class}",
+                                        src: "{src}",
+                                        alt: "Selected cover preview",
+                                        draggable: false,
+                                    }
+                                } else {
+                                    span { class: "add-vn-thumb-empty",
+                                        PlusIcon { size: 16 }
+                                        span { "Cover" }
+                                    }
+                                }
+                            }
+
+                            div { class: "add-vn-hero-fields",
+                                input {
+                                    id: "add-vn-title-input",
+                                    class: if *title_has_error.read() { "field-invalid" } else { "" },
+                                    value: "{title}",
+                                    placeholder: "Novel title",
+                                    aria_label: "Novel title",
+                                    aria_invalid: if *title_has_error.read() { "true" } else { "false" },
+                                    oninput: move |event| {
+                                        let value = event.value();
+                                        if !value.trim().is_empty() {
+                                            title_has_error.set(false);
+                                            title_error_message.set(None);
+                                        }
+                                        if vndb_query.read().is_empty() {
+                                            vndb_query.set(value.clone());
+                                        }
+                                        title.set(value);
+                                    },
+                                }
+                                if let Some(ref err_msg) = *title_error_message.read() {
+                                    p { class: "field-error", role: "alert", "{err_msg}" }
+                                }
+                                div { class: "add-vn-status-select",
+                                    Dropdown {
+                                        options: status_options,
+                                        selected_value: current_status_val,
+                                        on_select: move |val: String| {
+                                            selected_status.set(NovelStatus::from_key(&val));
+                                        },
+                                    }
+                                }
                             }
                         }
-                    }
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Description" }
-                        textarea {
-                            class: "add-vn-desc-input",
-                            value: "{description_text}",
-                            placeholder: "Optional synopsis or notes",
-                            oninput: move |event| {
-                                description.set(event.value());
-                            },
-                        }
-                    }
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Executable path" }
-                        div { class: "add-vn-input-browse-row",
-                            input {
-                                value: executable_path.read().clone().unwrap_or_default(),
-                                placeholder: "Optional: path to game .exe",
-                                oninput: move |event| {
-                                    let value = event.value();
-                                    if value.trim().is_empty() {
-                                        executable_path.set(None);
-                                    } else {
-                                        executable_path.set(Some(value));
-                                    }
+
+                        div { class: "add-vn-score-row",
+                            span { class: "add-vn-field-label", "Rating" }
+                            CrystalRatingPicker {
+                                scope_id: "add-vn".to_string(),
+                                rating: *selected_rating.read(),
+                                on_change: move |next_rating| {
+                                    selected_rating.set(next_rating);
                                 },
                             }
-                            button {
-                                class: "add-vn-browse-btn",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    crate::views::spawn_file_dialog(
-                                        || {
-                                            rfd::AsyncFileDialog::new()
-                                                .add_filter("Executable", &["exe", "bin", "sh", "AppImage"])
-                                                .pick_file()
-                                        },
-                                        move |path| {
-                                            let path_str = path.to_string_lossy().to_string();
-                                            executable_path.set(Some(path_str.clone()));
-                                            if title.read().trim().is_empty()
-                                                && let Some(inferred) = infer_title_from_executable_path(&path_str)
-                                            {
-                                                title.set(inferred.clone());
-                                                vndb_query.set(inferred.clone());
-                                                title_has_error.set(false);
-                                                let current_sort = *vndb_sort.read();
-                                                let current_rev = *sort_reverse.read();
-                                                execute_vndb_search(
-                                                    inferred,
-                                                    current_sort,
-                                                    current_rev,
-                                                    search_request_id,
-                                                    search_message,
-                                                    search_results,
-                                                    loaded_result_id,
-                                                );
+                        }
+
+                        div { class: "add-vn-source-section",
+                            div { class: "add-vn-source-head",
+                                label {
+                                    class: "add-vn-field-label",
+                                    r#for: "add-vn-source-input",
+                                    if is_steam_mode { "Steam App ID" } else { "Executable" }
+                                }
+                                button {
+                                    class: "add-vn-mode-link",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        if is_steam_mode {
+                                            launch_mode.set(LaunchMode::Native);
+                                        } else {
+                                            launch_mode.set(LaunchMode::Steam);
+                                        }
+                                    },
+                                    if is_steam_mode { "Use local executable" } else { "Use Steam App ID" }
+                                }
+                            }
+
+                            if is_steam_mode {
+                                input {
+                                    id: "add-vn-source-input",
+                                    r#type: "text",
+                                    value: "{steam_app_id.read()}",
+                                    placeholder: "e.g. 1989270 or Steam URL",
+                                    oninput: move |event| {
+                                        steam_app_id.set(event.value());
+                                    },
+                                    onblur: move |_| {
+                                        let parsed = crate::launcher::parse_steam_app_id(&steam_app_id.read());
+                                        if let Some(id) = parsed {
+                                            steam_app_id.set(id.to_string());
+                                        }
+                                    },
+                                }
+                            } else {
+                                div { class: "add-vn-input-browse-row",
+                                    input {
+                                        id: "add-vn-source-input",
+                                        value: executable_path.read().clone().unwrap_or_default(),
+                                        placeholder: "Path to .exe or drop game file...",
+                                        oninput: move |event| {
+                                            let value = event.value();
+                                            if value.trim().is_empty() {
+                                                executable_path.set(None);
+                                            } else {
+                                                executable_path.set(Some(value));
                                             }
                                         },
-                                    );
-                                },
-                                "Browse"
-                            }
-                        }
-                    }
-                    if cfg!(target_os = "windows") && *launch_mode.read() != LaunchMode::Steam {
-                        label { class: "checkbox-row",
-                            input {
-                                class: "setting-checkbox",
-                                r#type: "checkbox",
-                                checked: *run_with_locale_emulator.read(),
-                                onchange: move |event| {
-                                    run_with_locale_emulator.set(event.checked());
-                                },
-                            }
-                            span { "Run with Locale Emulator" }
-                        }
-                    }
-                    div { class: "add-vn-field-group",
-                        span { class: "add-vn-field-label", "Launch mode" }
-                        Dropdown {
-                            class: "drop-up".to_string(),
-                            options: launch_mode_options,
-                            selected_value: current_launch_mode_val,
-                            on_select: move |val: String| {
-                                let mode = match val.as_str() {
-                                    "wine" => LaunchMode::Wine,
-                                    "proton" => LaunchMode::Proton,
-                                    "steam" => LaunchMode::Steam,
-                                    _ => LaunchMode::Native,
-                                };
-                                launch_mode.set(mode);
-                            },
-                        }
-                    }
-                    if *launch_mode.read() == LaunchMode::Steam {
-                        div { class: "add-vn-field-group",
-                            span { class: "add-vn-field-label", "Steam App ID" }
-                            input {
-                                r#type: "text",
-                                value: "{steam_app_id.read()}",
-                                placeholder: "e.g. 1989270 or Steam URL",
-                                oninput: move |event| {
-                                    steam_app_id.set(event.value());
-                                },
-                                onblur: move |_| {
-                                    let parsed = crate::launcher::parse_steam_app_id(&steam_app_id.read());
-                                    if let Some(id) = parsed {
-                                        steam_app_id.set(id.to_string());
                                     }
-                                },
+                                    button {
+                                        class: "add-vn-browse-btn",
+                                        r#type: "button",
+                                        onclick: move |_| {
+                                            crate::views::spawn_file_dialog(
+                                                || {
+                                                    rfd::AsyncFileDialog::new()
+                                                        .add_filter("Executable", &["exe", "bin", "sh", "AppImage"])
+                                                        .pick_file()
+                                                },
+                                                move |path| {
+                                                    let path_str = path.to_string_lossy().to_string();
+                                                    executable_path.set(Some(path_str.clone()));
+                                                    if title.read().trim().is_empty()
+                                                        && let Some(inferred) = infer_title_from_executable_path(&path_str)
+                                                    {
+                                                        title.set(inferred.clone());
+                                                        vndb_query.set(inferred.clone());
+                                                        title_has_error.set(false);
+                                                        title_error_message.set(None);
+                                                        execute_vndb_search(
+                                                            inferred,
+                                                            *vndb_sort.read(),
+                                                            *sort_reverse.read(),
+                                                            search_request_id,
+                                                            search_message,
+                                                            search_results,
+                                                            loaded_result_id,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        },
+                                        "Browse"
+                                    }
+                                }
+                            }
+
+                            if cfg!(target_os = "windows") && !is_steam_mode {
+                                label { class: "checkbox-row",
+                                    input {
+                                        class: "setting-checkbox",
+                                        r#type: "checkbox",
+                                        checked: *run_with_locale_emulator.read(),
+                                        onchange: move |event| {
+                                            run_with_locale_emulator.set(event.checked());
+                                        },
+                                    }
+                                    span { "Run with Locale Emulator" }
+                                }
+                            }
+
+                            if cfg!(target_os = "linux") {
+                                div { class: "add-vn-field-group",
+                                    span { class: "add-vn-field-label", "Launch mode" }
+                                    Dropdown {
+                                        class: "drop-up".to_string(),
+                                        options: launch_opts,
+                                        selected_value: current_launch_mode_val,
+                                        on_select: move |val: String| {
+                                            launch_mode.set(LaunchMode::from_key(&val));
+                                        },
+                                    }
+                                }
                             }
                         }
-                    }
-                    button {
-                        class: "add-vn-submit-button",
-                        onclick: move |_| {
-                            let typed_title = title.read().trim().to_string();
-                            if typed_title.is_empty() {
-                                title_has_error.set(true);
-                                search_message.set("A title is required".to_string());
-                                return;
+
+                        details { class: "add-vn-details",
+                            summary { class: "add-vn-details-summary",
+                                span { class: "add-vn-details-title", "Tags, synopsis & custom cover" }
+                                span { class: "add-vn-details-hint", "Optional" }
                             }
-                            if existing_titles.iter().any(|t| t.trim().eq_ignore_ascii_case(&typed_title)) {
-                                title_has_error.set(true);
-                                search_message.set(format!("\"{}\" is already in your library.", typed_title));
-                                return;
+                            div { class: "add-vn-details-body",
+                                div { class: "add-vn-field-group",
+                                    label { class: "add-vn-field-label", r#for: "add-vn-tags-input", "Tags" }
+                                    input {
+                                        id: "add-vn-tags-input",
+                                        value: "{current_tags_text}",
+                                        placeholder: "Action, Romance, Sci-Fi",
+                                        oninput: move |event| {
+                                            tags_text.set(event.value());
+                                        },
+                                    }
+                                }
+                                div { class: "add-vn-field-group",
+                                    label { class: "add-vn-field-label", r#for: "add-vn-cover-input", "Custom cover path" }
+                                    div { class: "add-vn-input-browse-row",
+                                        input {
+                                            id: "add-vn-cover-input",
+                                            value: cover_path_text.clone().unwrap_or_default(),
+                                            placeholder: "Local image path",
+                                            oninput: move |event| {
+                                                let value = event.value();
+                                                if value.trim().is_empty() {
+                                                    cover_path.set(None);
+                                                } else {
+                                                    cover_path.set(Some(value));
+                                                    cover_url.set(None);
+                                                }
+                                            },
+                                        }
+                                        button {
+                                            class: "add-vn-browse-btn",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                crate::views::spawn_file_dialog(
+                                                    || {
+                                                        rfd::AsyncFileDialog::new()
+                                                            .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
+                                                            .pick_file()
+                                                    },
+                                                    move |path| {
+                                                        let path_str = path.to_string_lossy().to_string();
+                                                        cover_path.set(Some(path_str));
+                                                        cover_url.set(None);
+                                                    },
+                                                );
+                                            },
+                                            "Browse"
+                                        }
+                                    }
+                                }
+                                div { class: "add-vn-field-group",
+                                    label { class: "add-vn-field-label", r#for: "add-vn-desc-input", "Synopsis" }
+                                    textarea {
+                                        id: "add-vn-desc-input",
+                                        class: "add-vn-desc-input",
+                                        value: "{description_text}",
+                                        placeholder: "Optional synopsis or notes",
+                                        oninput: move |event| {
+                                            description.set(event.value());
+                                        },
+                                    }
+                                }
                             }
-                            if let Some(loaded_id) = loaded_result_id.read().as_ref()
-                                && existing_vndb_ids.iter().any(|id| id.eq_ignore_ascii_case(loaded_id))
-                            {
-                                title_has_error.set(true);
-                                search_message.set("This visual novel is already in your library.".to_string());
-                                return;
-                            }
-                            let final_steam_app_id = if *launch_mode.read() == LaunchMode::Steam {
-                                crate::launcher::parse_steam_app_id(&steam_app_id.read())
-                            } else {
-                                None
-                            };
-                            on_add
-                                .call(NewVN {
+                        }
+
+                        button {
+                            class: "add-vn-submit-button",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let typed_title = title.read().trim().to_string();
+                                if typed_title.is_empty() {
+                                    title_has_error.set(true);
+                                    title_error_message.set(Some("A title is required".to_string()));
+                                    return;
+                                }
+                                if existing_titles
+                                    .iter()
+                                    .any(|t| t.trim().eq_ignore_ascii_case(&typed_title))
+                                {
+                                    title_has_error.set(true);
+                                    title_error_message.set(Some(format!(
+                                        "\"{}\" is already in your library",
+                                        typed_title
+                                    )));
+                                    return;
+                                }
+                                if let Some(loaded_id) = loaded_result_id.read().as_ref()
+                                    && existing_vndb_ids
+                                        .iter()
+                                        .any(|id| id.eq_ignore_ascii_case(loaded_id))
+                                {
+                                    title_has_error.set(true);
+                                    title_error_message
+                                        .set(Some("This visual novel is already in your library".to_string()));
+                                    return;
+                                }
+                                let final_steam_app_id = if *launch_mode.read() == LaunchMode::Steam {
+                                    crate::launcher::parse_steam_app_id(&steam_app_id.read())
+                                } else {
+                                    None
+                                };
+                                on_add.call(NewVN {
                                     title: typed_title,
                                     cover_url: cover_url.read().clone(),
                                     cover_path: cover_path.read().clone(),
-                                    description: if description.read().is_empty() {
+                                    description: if description.read().trim().is_empty() {
                                         None
                                     } else {
                                         Some(description.read().clone())
@@ -361,6 +666,8 @@ pub fn AddVnForm(
                                     tags: parse_tags(tags_text.read().clone()),
                                     vndb_id: loaded_result_id.read().clone(),
                                     released: loaded_released.read().clone(),
+                                    developer: loaded_developer.read().clone(),
+                                    vndb_length_minutes: *loaded_length_minutes.read(),
                                     status: *selected_status.read(),
                                     rating: *selected_rating.read(),
                                     is_nsfw: *loaded_is_nsfw.read(),
@@ -373,38 +680,116 @@ pub fn AddVnForm(
                                     launch_mode: launch_mode.read().clone(),
                                     steam_app_id: final_steam_app_id,
                                 });
-                            title.set(String::new());
-                            description.set(String::new());
-                            cover_path.set(None);
-                            cover_url.set(None);
-                            loaded_result_id.set(None);
-                            loaded_released.set(None);
-                            loaded_is_nsfw.set(false);
-                            executable_path.set(None);
-                            run_with_locale_emulator.set(false);
-                            launch_mode.set(LaunchMode::Native);
-                            steam_app_id.set(String::new());
-                            tags_text.set(String::new());
-                            selected_rating.set(None);
-                        },
-                        "Add to library"
-                    }
-                }
-                div { class: "add-vn-vndb-col",
-                    div { class: "vndb-col-header",
-                        span { class: "vndb-results-title", "VNDB Search & Import" }
-                        if !message_text.is_empty() {
-                            span { class: "vndb-status-pill", "{message_text}" }
+                            },
+                            "Add to library"
                         }
                     }
-                    div { class: "vndb-search-row",
-                        input {
-                            class: "vndb-search-input",
-                            placeholder: "Search VNDB by title or ID...",
-                            value: "{vndb_query}",
-                            oninput: move |e| vndb_query.set(e.value()),
-                            onkeydown: move |e| {
-                                if e.key().to_string() == "Enter" {
+
+                    div { class: "add-vn-vndb-col",
+                        div { class: "vndb-col-header",
+                            span { class: "vndb-results-title", "VNDB matches" }
+                            if !message_text.is_empty() {
+                                span { class: "vndb-status-text", role: "status", "{message_text}" }
+                            }
+                        }
+                        div { class: "vndb-search-row",
+                            input {
+                                class: "vndb-search-input",
+                                r#type: "search",
+                                placeholder: "Search by title or VNDB ID...",
+                                aria_label: "Search VNDB by title or ID",
+                                value: "{vndb_query}",
+                                onmounted: move |evt| {
+                                    let node = evt.data();
+                                    spawn(async move {
+                                        let _ = node.set_focus(true).await;
+                                    });
+                                },
+                                oninput: move |e| vndb_query.set(e.value()),
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Enter {
+                                        let query = vndb_query.read().clone();
+                                        let sort = *vndb_sort.read();
+                                        let rev = *sort_reverse.read();
+                                        execute_vndb_search(
+                                            query,
+                                            sort,
+                                            rev,
+                                            search_request_id,
+                                            search_message,
+                                            search_results,
+                                            loaded_result_id,
+                                        );
+                                    }
+                                },
+                            }
+                            Dropdown {
+                                class: "vndb-sort-dropdown",
+                                options: sort_options,
+                                selected_value: current_sort_val,
+                                on_select: move |val: String| {
+                                    let new_sort = match val.as_str() {
+                                        "rating" => {
+                                            sort_reverse.set(true);
+                                            VndbSortOrder::Rating
+                                        }
+                                        "released" => {
+                                            sort_reverse.set(true);
+                                            VndbSortOrder::Released
+                                        }
+                                        "title" => {
+                                            sort_reverse.set(false);
+                                            VndbSortOrder::Title
+                                        }
+                                        _ => {
+                                            sort_reverse.set(false);
+                                            VndbSortOrder::SearchRank
+                                        }
+                                    };
+                                    vndb_sort.set(new_sort);
+                                    let rev = *sort_reverse.read();
+                                    let query = vndb_query.read().clone();
+                                    if !query.trim().is_empty() {
+                                        execute_vndb_search(
+                                            query,
+                                            new_sort,
+                                            rev,
+                                            search_request_id,
+                                            search_message,
+                                            search_results,
+                                            loaded_result_id,
+                                        );
+                                    }
+                                },
+                            }
+                            button {
+                                class: "vndb-sort-direction-btn",
+                                r#type: "button",
+                                title: if *sort_reverse.read() { "Sort descending" } else { "Sort ascending" },
+                                aria_label: if *sort_reverse.read() { "Sort descending" } else { "Sort ascending" },
+                                onclick: move |_| {
+                                    let new_rev = !*sort_reverse.read();
+                                    sort_reverse.set(new_rev);
+                                    let query = vndb_query.read().clone();
+                                    if !query.trim().is_empty() {
+                                        let sort = *vndb_sort.read();
+                                        execute_vndb_search(
+                                            query,
+                                            sort,
+                                            new_rev,
+                                            search_request_id,
+                                            search_message,
+                                            search_results,
+                                            loaded_result_id,
+                                        );
+                                    }
+                                },
+                                SortArrowIcon { descending: *sort_reverse.read(), size: 14 }
+                            }
+                            button {
+                                class: "vndb-search-btn",
+                                r#type: "button",
+                                onclick: move |_| {
                                     let query = vndb_query.read().clone();
                                     let sort = *vndb_sort.read();
                                     let rev = *sort_reverse.read();
@@ -417,192 +802,135 @@ pub fn AddVnForm(
                                         search_results,
                                         loaded_result_id,
                                     );
-                                }
-                            },
+                                },
+                                "Search"
+                            }
                         }
-                        Dropdown {
-                            class: "vndb-sort-dropdown",
-                            options: sort_options,
-                            selected_value: current_sort_val,
-                            on_select: move |val: String| {
-                                let new_sort = match val.as_str() {
-                                    "rating" => {
-                                        sort_reverse.set(true);
-                                        VndbSortOrder::Rating
-                                    }
-                                    "released" => {
-                                        sort_reverse.set(true);
-                                        VndbSortOrder::Released
-                                    }
-                                    "title" => {
-                                        sort_reverse.set(false);
-                                        VndbSortOrder::Title
-                                    }
-                                    _ => {
-                                        sort_reverse.set(false);
-                                        VndbSortOrder::SearchRank
-                                    }
-                                };
-                                vndb_sort.set(new_sort);
-                                let rev = *sort_reverse.read();
-                                let query = vndb_query.read().clone();
-                                if !query.trim().is_empty() {
-                                    execute_vndb_search(
-                                        query,
-                                        new_sort,
-                                        rev,
-                                        search_request_id,
-                                        search_message,
-                                        search_results,
-                                        loaded_result_id,
-                                    );
-                                }
-                            },
-                        }
-                        button {
-                            class: "vndb-sort-direction-btn",
-                            r#type: "button",
-                            title: if *sort_reverse.read() { "Sort descending" } else { "Sort ascending" },
-                            onclick: move |_| {
-                                let new_rev = !*sort_reverse.read();
-                                sort_reverse.set(new_rev);
-                                let query = vndb_query.read().clone();
-                                if !query.trim().is_empty() {
-                                    let sort = *vndb_sort.read();
-                                    execute_vndb_search(
-                                        query,
-                                        sort,
-                                        new_rev,
-                                        search_request_id,
-                                        search_message,
-                                        search_results,
-                                        loaded_result_id,
-                                    );
-                                }
-                            },
-                            SortArrowIcon { descending: *sort_reverse.read(), size: 14 }
-                        }
-                        button {
-                            class: "vndb-search-btn",
-                            r#type: "button",
-                            onclick: move |_| {
-                                let query = vndb_query.read().clone();
-                                let sort = *vndb_sort.read();
-                                let rev = *sort_reverse.read();
-                                execute_vndb_search(
-                                    query,
-                                    sort,
-                                    rev,
-                                    search_request_id,
-                                    search_message,
-                                    search_results,
-                                    loaded_result_id,
-                                );
-                            },
-                            "Search"
-                        }
-                    }
-                    if results_to_show.is_empty() {
-                        div { class: "vndb-empty-hint",
-                            p { "Search by title or VNDB ID" }
-                        }
-                    } else {
-                        div { class: "vndb-results-grid",
-                            for result in results_to_show {
-                                {
-                                    let result_title = result.title.clone();
-                                    let result_description = result.description.clone();
-                                    let result_cover_url = result.image.clone().and_then(|image| image.url);
-                                    let is_sexual = result.image.as_ref().and_then(|img| img.sexual).unwrap_or(0.0) >= 1.0;
-                                    let has_ero_tag = result.tags.iter().any(|t| t.category.as_deref() == Some("ero"));
-                                    let is_nsfw = is_sexual || has_ero_tag || {
-                                        let lower = result.title.to_lowercase();
-                                        lower.contains("18+") || lower.contains("eroge") || lower.contains("nukige") || lower.contains("hentai") || lower.contains("sexual") || lower.contains("nsfw")
-                                    };
-                                    let cover_class = if blur_nsfw && is_nsfw { "vndb-result-cover nsfw-blur" } else { "vndb-result-cover" };
-                                    let result_id = result.id.clone();
-                                    let result_is_loaded = loaded_result_id.read().as_ref() == Some(&result.id);
-                                    let is_already_added = existing_vndb_ids.iter().any(|id| id.eq_ignore_ascii_case(&result.id))
-                                        || existing_titles.iter().any(|t| t.trim().eq_ignore_ascii_case(result.title.trim()));
-                                    let card_class = if is_already_added {
-                                        "vndb-result-card in-library"
-                                    } else if result_is_loaded {
-                                        "vndb-result-card loaded"
-                                    } else {
-                                        "vndb-result-card"
-                                    };
-                                    let load_result = {
-                                        let result_title = result_title.clone();
-                                        let result_description = result_description.clone();
-                                        let result_cover_url = result_cover_url.clone();
-                                        let result_id = result_id.clone();
-                                        let result_released = result.released.clone();
-                                        let tags = result.tags.clone();
-                                        move |_| {
-                                            if is_already_added {
-                                                search_message.set(format!("\"{}\" is already in your library.", result_title));
-                                                return;
-                                            }
-                                            title.set(result_title.clone());
-                                            description.set(result_description.clone().unwrap_or_default());
-                                            cover_url.set(result_cover_url.clone());
-                                            cover_path.set(None);
 
-                                            let top_tags = crate::vndb::filter_vndb_tags(&tags, is_sexual || is_nsfw);
-                                            if !top_tags.is_empty() {
-                                                tags_text.set(top_tags.join(", "));
-                                            }
+                        if results_total == 0 {
+                            div { class: "vndb-empty-hint",
+                                p { "Search by title or VNDB ID" }
+                            }
+                        } else {
+                            div { class: "vndb-results-grid",
+                                for result in results_to_show {
+                                    {
+                                        let result_title = result.title.clone();
+                                        let result_description = result.description.clone();
+                                        let result_cover_url = result.image.clone().and_then(|image| image.url);
+                                        let is_nsfw = is_vndb_result_nsfw(&result);
+                                        let cover_class = if blur_nsfw && is_nsfw {
+                                            "vndb-result-cover nsfw-blur"
+                                        } else {
+                                            "vndb-result-cover"
+                                        };
+                                        let result_id = result.id.clone();
+                                        let result_developer = format_vndb_developers(&result.developers);
+                                        let result_length_minutes = result.length_minutes;
+                                        let result_year = result
+                                            .released
+                                            .as_deref()
+                                            .and_then(|r| r.get(..4))
+                                            .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
+                                            .map(str::to_string);
+                                        let result_is_loaded = loaded_result_id.read().as_ref() == Some(&result.id);
+                                        let is_already_added = existing_vndb_ids
+                                            .iter()
+                                            .any(|id| id.eq_ignore_ascii_case(&result.id))
+                                            || existing_titles
+                                                .iter()
+                                                .any(|t| t.trim().eq_ignore_ascii_case(result.title.trim()));
+                                        let card_class = if is_already_added {
+                                            "vndb-result-card in-library"
+                                        } else if result_is_loaded {
+                                            "vndb-result-card loaded"
+                                        } else {
+                                            "vndb-result-card"
+                                        };
+                                        let mut apply_result = {
+                                            let result_title = result_title.clone();
+                                            let result_description = result_description.clone();
+                                            let result_cover_url = result_cover_url.clone();
+                                            let result_id = result_id.clone();
+                                            let result_released = result.released.clone();
+                                            let result_developer = result_developer.clone();
+                                            let tags = result.tags.clone();
+                                            move || {
+                                                if is_already_added {
+                                                    search_message.set(format!(
+                                                        "\"{}\" is already in your library",
+                                                        result_title
+                                                    ));
+                                                    return;
+                                                }
+                                                title.set(result_title.clone());
+                                                title_has_error.set(false);
+                                                title_error_message.set(None);
+                                                description.set(result_description.clone().unwrap_or_default());
+                                                cover_url.set(result_cover_url.clone());
+                                                cover_path.set(None);
 
-                                            loaded_is_nsfw.set(is_sexual || is_nsfw);
-                                            loaded_released.set(result_released.clone());
-                                            loaded_result_id.set(Some(result_id.clone()));
-                                            search_message.set(format!("Loaded {}.", result_title));
-                                        }
-                                    };
-                                    rsx! {
-                                        article {
-                                            class: "{card_class}",
-                                            onclick: load_result,
-                                            div { class: "vndb-result-cover-frame",
-                                                if let Some(cover_src) = result_cover_url.clone() {
-                                                    img {
-                                                        class: "{cover_class}",
-                                                        src: "{cover_src}",
-                                                        alt: "Cover art for {result.title}",
-                                                    }
-                                                } else {
-                                                    div { class: "vndb-result-cover-placeholder", "No cover" }
+                                                let top_tags = crate::vndb::filter_vndb_tags(&tags, is_nsfw);
+                                                if !top_tags.is_empty() {
+                                                    tags_text.set(top_tags.join(", "));
                                                 }
-                                                if let Some(rating) = result.rating {
-                                                    span { class: "vndb-rating-badge",
-                                                        ScoreCrystalBadgeIcon { size: 15 }
-                                                        span { "{rating / 10.0:.2}" }
-                                                    }
-                                                }
+
+                                                loaded_is_nsfw.set(is_nsfw);
+                                                loaded_released.set(result_released.clone());
+                                                loaded_developer.set(result_developer.clone());
+                                                loaded_length_minutes.set(result_length_minutes);
+                                                loaded_result_id.set(Some(result_id.clone()));
+                                                search_message.set(format_results_count(results_total));
                                             }
-                                            div { class: "vndb-result-body",
-                                                h3 { "{result.title}" }
-                                                if let Some(ref rel) = result.released {
-                                                    if rel.len() >= 4 {
-                                                        span { class: "vndb-release-year", "{&rel[..4]}" }
+                                        };
+                                        let mut apply_result_key = apply_result.clone();
+                                        rsx! {
+                                            article {
+                                                key: "{result_id}",
+                                                class: "{card_class}",
+                                                tabindex: "0",
+                                                aria_label: "{result.title}",
+                                                onclick: move |_| apply_result(),
+                                                onkeydown: move |evt| {
+                                                    if evt.key() == Key::Enter || evt.key() == Key::Character(" ".to_string()) {
+                                                        evt.prevent_default();
+                                                        apply_result_key();
                                                     }
-                                                }
-                                                p { "VNDB ID: {result.id}" }
-                                                button {
-                                                    class: if is_already_added {
-                                                        "vndb-result-button in-library"
-                                                    } else if result_is_loaded {
-                                                        "vndb-result-button loaded"
+                                                },
+                                                div { class: "vndb-result-cover-frame",
+                                                    if let Some(cover_src) = result_cover_url.clone() {
+                                                        img {
+                                                            class: "{cover_class}",
+                                                            src: "{cover_src}",
+                                                            alt: "Cover art for {result.title}",
+                                                            draggable: false,
+                                                        }
                                                     } else {
-                                                        "vndb-result-button"
-                                                    },
-                                                    tabindex: "-1",
+                                                        div { class: "vndb-result-cover-placeholder", "No cover" }
+                                                    }
                                                     if is_already_added {
-                                                        "In library"
+                                                        span { class: "vndb-state-badge in-library", "In library" }
                                                     } else if result_is_loaded {
-                                                        "Loaded"
-                                                    } else {
-                                                        "Use"
+                                                        span { class: "vndb-state-badge loaded", "Loaded" }
+                                                    }
+                                                    if let Some(rating) = result.rating {
+                                                        span { class: "vndb-rating-badge",
+                                                            ScoreCrystalBadgeIcon { size: 15 }
+                                                            span { "{rating / 10.0:.2}" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "vndb-result-body",
+                                                    h3 { "{result.title}" }
+                                                    if result_year.is_some() || result_developer.is_some() {
+                                                        div { class: "vndb-result-meta",
+                                                            if let Some(ref year) = result_year {
+                                                                span { "{year}" }
+                                                            }
+                                                            if let Some(ref dev) = result_developer {
+                                                                span { class: "vndb-result-dev", "{dev}" }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -611,6 +939,71 @@ pub fn AddVnForm(
                                 }
                             }
                         }
+                    }
+                }
+            } else if current_tab == AddTab::Folder {
+                div { class: "add-vn-tab-panel", role: "tabpanel",
+                    div { class: "vndb-search-row",
+                        input {
+                            class: "vndb-search-input",
+                            value: "{scan_folder_path}",
+                            placeholder: "Choose or drop a folder containing visual novels...",
+                            aria_label: "Games folder path",
+                            oninput: move |e| scan_folder_path.set(e.value()),
+                        }
+                        button {
+                            class: "add-vn-browse-btn",
+                            r#type: "button",
+                            onclick: move |_| {
+                                crate::views::spawn_file_dialog(
+                                    || rfd::AsyncFileDialog::new().pick_folder(),
+                                    move |path| {
+                                        scan_folder_path.set(path.to_string_lossy().to_string());
+                                    },
+                                );
+                            },
+                            "Browse"
+                        }
+                        button {
+                            class: "vndb-search-btn",
+                            r#type: "button",
+                            disabled: true,
+                            title: "Batch folder scanning is next in the roadmap",
+                            "Scan"
+                        }
+                    }
+                    div { class: "add-vn-tab-empty",
+                        p { "Batch folder scanning and automatic VNDB matching will be available in the next update." }
+                    }
+                }
+            } else {
+                div { class: "add-vn-tab-panel", role: "tabpanel",
+                    div { class: "vndb-search-row",
+                        input {
+                            class: "vndb-search-input",
+                            value: "{vndb_list_user_id}",
+                            placeholder: "VNDB user ID (e.g. u12345)",
+                            aria_label: "VNDB user ID",
+                            oninput: move |e| vndb_list_user_id.set(e.value()),
+                        }
+                        input {
+                            class: "vndb-search-input",
+                            r#type: "password",
+                            value: "{vndb_list_token}",
+                            placeholder: "Optional private list token",
+                            aria_label: "VNDB API token",
+                            oninput: move |e| vndb_list_token.set(e.value()),
+                        }
+                        button {
+                            class: "vndb-search-btn",
+                            r#type: "button",
+                            disabled: true,
+                            title: "VNDB list import is next in the roadmap",
+                            "Fetch list"
+                        }
+                    }
+                    div { class: "add-vn-tab-empty",
+                        p { "Importing entries, statuses, and scores from your VNDB list will be available in the next update." }
                     }
                 }
             }
@@ -779,9 +1172,9 @@ fn parse_tags(text: String) -> Vec<String> {
 
 fn format_results_count(count: usize) -> String {
     if count == 1 {
-        "Found 1 result".to_string()
+        "1 result".to_string()
     } else {
-        format!("Found {count} results")
+        format!("{count} results")
     }
 }
 

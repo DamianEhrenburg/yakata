@@ -67,9 +67,277 @@ pub fn LibraryView(
     on_open_folder: EventHandler<u64>,
     on_open_add_form: EventHandler<()>,
     on_reset_filters: EventHandler<()>,
+    on_reorder: EventHandler<(u64, Option<u64>)>,
 ) -> Element {
     let mut context_menu = use_signal(|| None::<CardContextMenuState>);
+    let mut reorder_announcement = use_signal(String::new);
     let active_menu = *context_menu.read();
+    let vns_for_keys = vns.clone();
+
+    let _dnd_eval = use_future(move || {
+        let on_reorder = on_reorder;
+        async move {
+            let mut eval = document::eval(
+                r#"
+                window.__yakataOnReorder = (draggedId, beforeId) => {
+                    dioxus.send([draggedId, beforeId]);
+                };
+                if (!window.__yakataGridDndBound) {
+                    window.__yakataGridDndBound = true;
+                    let state = null;
+                    let suppressClickUntil = 0;
+
+                    function resolveHoverIndex(items, scrollDelta, clientX, clientY) {
+                        // Direct hit test against grid slot rects first
+                        for (let i = 0; i < items.length; i++) {
+                            const s = items[i];
+                            const top = s.top - scrollDelta;
+                            const bottom = s.bottom - scrollDelta;
+                            if (clientX >= s.left && clientX <= s.right && clientY >= top && clientY <= bottom) {
+                                return i;
+                            }
+                        }
+                        // Fallback when pointer is in grid gap or outside grid edge: nearest slot center
+                        let bestIdx = 0;
+                        let bestDist = Infinity;
+                        for (let i = 0; i < items.length; i++) {
+                            const s = items[i];
+                            const cx = (s.left + s.right) / 2;
+                            const cy = (s.top + s.bottom) / 2 - scrollDelta;
+                            const dx = clientX - cx;
+                            const dy = clientY - cy;
+                            const d = dx * dx + dy * dy;
+                            if (d < bestDist) {
+                                bestDist = d;
+                                bestIdx = i;
+                            }
+                        }
+                        return bestIdx;
+                    }
+
+                    function applyLiveSlotTransforms(hoverIdx) {
+                        const { items, dragIdx } = state;
+                        state.hoverIdx = hoverIdx;
+                        for (let i = 0; i < items.length; i++) {
+                            let targetSlot = i;
+                            if (i === dragIdx) {
+                                targetSlot = hoverIdx;
+                            } else if (dragIdx < hoverIdx && i > dragIdx && i <= hoverIdx) {
+                                targetSlot = i - 1;
+                            } else if (dragIdx > hoverIdx && i >= hoverIdx && i < dragIdx) {
+                                targetSlot = i + 1;
+                            }
+                            const dx = Math.round(items[targetSlot].left - items[i].left);
+                            const dy = Math.round(items[targetSlot].top - items[i].top);
+                            items[i].el.style.transform = (dx === 0 && dy === 0) ? '' : `translate3d(${dx}px, ${dy}px, 0)`;
+                        }
+                    }
+
+                    function updateDragPosition(clientX, clientY) {
+                        if (!state || !state.active) return;
+                        const dx = Math.round(clientX - state.startX);
+                        const dy = Math.round(clientY - state.startY);
+                        state.clone.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.03)`;
+                        const scrollDelta = state.scroller ? state.scroller.scrollTop - state.startScrollTop : 0;
+                        const nextIdx = resolveHoverIndex(state.items, scrollDelta, clientX, clientY);
+                        if (nextIdx !== state.hoverIdx) {
+                            applyLiveSlotTransforms(nextIdx);
+                        }
+                    }
+
+                    function clearLiveStyles(cur, immediate) {
+                        if (immediate) {
+                            cur.grid.classList.add('no-reorder-transition');
+                        }
+                        for (const item of cur.items) {
+                            item.el.style.transform = '';
+                        }
+                        cur.card.classList.remove('is-drag-source');
+                        cur.grid.classList.remove('is-reordering');
+                        if (immediate) {
+                            void cur.grid.offsetHeight;
+                            cur.grid.classList.remove('no-reorder-transition');
+                        }
+                    }
+
+                    function cleanupDrag(commit) {
+                        if (!state) return;
+                        const cur = state;
+                        state = null;
+                        if (cur.rafId) cancelAnimationFrame(cur.rafId);
+                        if (cur.clone) cur.clone.remove();
+                        document.body.classList.remove('grid-dragging');
+                        if (cur.active) {
+                            suppressClickUntil = performance.now() + 200;
+                        }
+                        const moved = cur.active && cur.hoverIdx !== cur.dragIdx;
+                        if (commit && moved) {
+                            const targetIdx = cur.hoverIdx;
+                            const beforeId = targetIdx < cur.dragIdx
+                                ? cur.items[targetIdx].id
+                                : (targetIdx + 1 < cur.items.length ? cur.items[targetIdx + 1].id : null);
+                            let finished = false;
+                            const finishStyles = () => {
+                                if (finished) return;
+                                finished = true;
+                                observer.disconnect();
+                                clearLiveStyles(cur, true);
+                            };
+                            const observer = new MutationObserver(() => finishStyles());
+                            observer.observe(cur.grid, { childList: true });
+                            setTimeout(finishStyles, 120);
+                            try {
+                                if (window.__yakataOnReorder) {
+                                    window.__yakataOnReorder(cur.draggedId, beforeId);
+                                    return;
+                                }
+                            } catch (_) {}
+                            finishStyles();
+                            return;
+                        }
+                        if (cur.active) {
+                            clearLiveStyles(cur, false);
+                        }
+                    }
+
+                    function autoScrollLoop() {
+                        if (!state || !state.active) return;
+                        const scroller = state.scroller;
+                        if (scroller) {
+                            const rect = scroller.getBoundingClientRect();
+                            const edge = 64;
+                            let delta = 0;
+                            if (state.clientY < rect.top + edge) {
+                                const factor = Math.min(1.8, (rect.top + edge - state.clientY) / edge);
+                                delta = -Math.ceil(12 * factor);
+                            } else if (state.clientY > rect.bottom - edge) {
+                                const factor = Math.min(1.8, (state.clientY - (rect.bottom - edge)) / edge);
+                                delta = Math.ceil(12 * factor);
+                            }
+                            if (delta !== 0) {
+                                scroller.scrollTop += delta;
+                                updateDragPosition(state.clientX, state.clientY);
+                            }
+                        }
+                        state.rafId = requestAnimationFrame(autoScrollLoop);
+                    }
+
+                    document.addEventListener('dragstart', (e) => {
+                        if (e.target && e.target.closest && e.target.closest('.vn-grid')) {
+                            e.preventDefault();
+                        }
+                    });
+
+                    document.addEventListener('pointerdown', (e) => {
+                        if (e.button !== 0 || e.isPrimary === false) return;
+                        if (e.target.closest('button, input, select, textarea, a')) return;
+                        const card = e.target.closest('.vn-card[data-vn-id]');
+                        const grid = card ? card.closest('.vn-grid') : null;
+                        if (!card || !grid || grid.querySelectorAll('.vn-card[data-vn-id]').length < 2) return;
+                        const scroller = grid.closest('.library-section');
+                        state = {
+                            pointerId: e.pointerId,
+                            card,
+                            grid,
+                            scroller,
+                            draggedId: Number(card.dataset.vnId),
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            clientX: e.clientX,
+                            clientY: e.clientY,
+                            startScrollTop: scroller ? scroller.scrollTop : 0,
+                            items: [],
+                            dragIdx: 0,
+                            hoverIdx: 0,
+                            clone: null,
+                            active: false,
+                            rafId: 0,
+                        };
+                    });
+
+                    document.addEventListener('pointermove', (e) => {
+                        if (!state || e.pointerId !== state.pointerId) return;
+                        state.clientX = e.clientX;
+                        state.clientY = e.clientY;
+                        if (!state.active) {
+                            if (Math.hypot(e.clientX - state.startX, e.clientY - state.startY) < 6) return;
+                            const cards = Array.from(state.grid.querySelectorAll('.vn-card[data-vn-id]'));
+                            state.items = cards.map((el) => {
+                                const r = el.getBoundingClientRect();
+                                return {
+                                    el,
+                                    id: Number(el.dataset.vnId),
+                                    left: r.left,
+                                    right: r.right,
+                                    top: r.top,
+                                    bottom: r.bottom,
+                                    width: r.width,
+                                    height: r.height,
+                                };
+                            });
+                            state.dragIdx = state.items.findIndex((it) => it.el === state.card);
+                            if (state.dragIdx < 0) {
+                                state = null;
+                                return;
+                            }
+                            state.hoverIdx = state.dragIdx;
+                            state.startScrollTop = state.scroller ? state.scroller.scrollTop : 0;
+
+                            const slot = state.items[state.dragIdx];
+                            const clone = state.card.cloneNode(true);
+                            clone.removeAttribute('data-vn-id');
+                            clone.removeAttribute('tabindex');
+                            clone.setAttribute('aria-hidden', 'true');
+                            clone.classList.remove('is-drag-source');
+                            clone.classList.add('vn-card-drag-clone');
+                            clone.style.left = `${slot.left}px`;
+                            clone.style.top = `${slot.top}px`;
+                            clone.style.width = `${slot.width}px`;
+                            clone.style.height = `${slot.height}px`;
+                            document.body.appendChild(clone);
+                            state.clone = clone;
+
+                            state.active = true;
+                            state.grid.classList.add('is-reordering');
+                            state.card.classList.add('is-drag-source');
+                            document.body.classList.add('grid-dragging');
+                            state.rafId = requestAnimationFrame(autoScrollLoop);
+                        }
+                        updateDragPosition(e.clientX, e.clientY);
+                    });
+
+                    document.addEventListener('pointerup', (e) => {
+                        if (!state || e.pointerId !== state.pointerId) return;
+                        cleanupDrag(true);
+                    });
+
+                    document.addEventListener('pointercancel', (e) => {
+                        if (!state || e.pointerId !== state.pointerId) return;
+                        cleanupDrag(false);
+                    });
+
+                    document.addEventListener('keydown', (e) => {
+                        if (state && state.active && e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cleanupDrag(false);
+                        }
+                    }, true);
+
+                    document.addEventListener('click', (e) => {
+                        if (performance.now() < suppressClickUntil && e.target.closest('.vn-grid')) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                        }
+                    }, true);
+                }
+                "#,
+            );
+            while let Ok((dragged_id, before_id)) = eval.recv::<(u64, Option<u64>)>().await {
+                on_reorder.call((dragged_id, before_id));
+            }
+        }
+    });
 
     let context_target = active_menu
         .and_then(|menu| vns.iter().find(|vn| vn.id == menu.vn_id).cloned())
@@ -101,10 +369,15 @@ pub fn LibraryView(
                     }
                 }
             } else {
+                p { class: "visually-hidden", role: "status", "{reorder_announcement}" }
                 div { class: "vn-grid",
-                    for vn in vns {
+                    for (idx, vn) in vns.into_iter().enumerate() {
                         {
                             let vn_id = vn.id;
+                            let vn_title_for_key = vn.title.clone();
+                            let prev_id = idx.checked_sub(1).and_then(|i| vns_for_keys.get(i)).map(|v| v.id);
+                            let after_next_id = vns_for_keys.get(idx + 2).map(|v| v.id);
+                            let can_move_right = idx + 1 < vns_for_keys.len();
                             let card_class = if selected_vn_id == Some(vn_id) {
                                 "vn-card selected"
                             } else {
@@ -124,11 +397,28 @@ pub fn LibraryView(
                                 article {
                                     key: "{vn_id}",
                                     class: "{card_class}",
+                                    "data-vn-id": "{vn_id}",
                                     tabindex: "0",
                                     onclick: move |_| {
                                         on_select.call(vn_id);
                                     },
                                     onkeydown: move |evt| {
+                                        if evt.modifiers().contains(Modifiers::ALT) {
+                                            if evt.key() == Key::ArrowLeft {
+                                                if let Some(target_before) = prev_id {
+                                                    evt.prevent_default();
+                                                    on_reorder.call((vn_id, Some(target_before)));
+                                                    reorder_announcement.set(format!("Moved {} earlier", vn_title_for_key));
+                                                }
+                                                return;
+                                            }
+                                            if evt.key() == Key::ArrowRight && can_move_right {
+                                                evt.prevent_default();
+                                                on_reorder.call((vn_id, after_next_id));
+                                                reorder_announcement.set(format!("Moved {} later", vn_title_for_key));
+                                                return;
+                                            }
+                                        }
                                         if evt.key() == Key::Enter || evt.key() == Key::Character(" ".to_string()) {
                                             evt.prevent_default();
                                             on_select.call(vn_id);
@@ -321,6 +611,7 @@ pub(crate) fn render_cover(
                         class: "{img_class}",
                         src: "{img_src}",
                         alt: "{alt}",
+                        draggable: false,
                         onerror: move |_| {
                             failed_src.set(Some(src_for_error.clone()));
                         },

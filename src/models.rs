@@ -10,6 +10,45 @@ pub enum LaunchMode {
     Steam,
 }
 
+impl LaunchMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Native => "Native",
+            Self::Wine => "Wine",
+            Self::Proton => "Proton",
+            Self::Steam => "Steam",
+        }
+    }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Wine => "wine",
+            Self::Proton => "proton",
+            Self::Steam => "steam",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "wine" => Self::Wine,
+            "proton" => Self::Proton,
+            "steam" => Self::Steam,
+            _ => Self::Native,
+        }
+    }
+
+    pub fn available_modes() -> Vec<Self> {
+        let mut modes = vec![Self::Native];
+        if cfg!(target_os = "linux") {
+            modes.push(Self::Wine);
+            modes.push(Self::Proton);
+        }
+        modes.push(Self::Steam);
+        modes
+    }
+}
+
 pub fn default_umu_game_id() -> String {
     "umu-default".to_string()
 }
@@ -114,9 +153,33 @@ pub struct VisualNovel {
     #[serde(default)]
     pub released: Option<String>,
     #[serde(default)]
+    pub developer: Option<String>,
+    #[serde(default)]
+    pub vndb_length_minutes: Option<u32>,
+    #[serde(default)]
     pub run_with_locale_emulator: bool,
     #[serde(default)]
     pub is_nsfw: bool,
+}
+
+pub fn is_nsfw_tag_or_keyword(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.eq_ignore_ascii_case("18+")
+        || trimmed.eq_ignore_ascii_case("nsfw")
+        || trimmed.eq_ignore_ascii_case("eroge")
+        || trimmed.eq_ignore_ascii_case("nukige")
+        || trimmed.eq_ignore_ascii_case("hentai")
+        || trimmed.eq_ignore_ascii_case("adult")
+}
+
+pub fn is_nsfw_title(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower.contains("18+")
+        || lower.contains("nsfw")
+        || lower.contains("eroge")
+        || lower.contains("nukige")
+        || lower.contains("hentai")
+        || lower.contains("sexual")
 }
 
 impl VisualNovel {
@@ -124,16 +187,7 @@ impl VisualNovel {
         if self.is_nsfw {
             return true;
         }
-        let has_nsfw_tag = |s: &str| {
-            let lower = s.trim();
-            lower.eq_ignore_ascii_case("18+")
-                || lower.eq_ignore_ascii_case("nsfw")
-                || lower.eq_ignore_ascii_case("eroge")
-                || lower.eq_ignore_ascii_case("nukige")
-                || lower.eq_ignore_ascii_case("hentai")
-                || lower.eq_ignore_ascii_case("adult")
-        };
-        if self.tags.iter().any(|t| has_nsfw_tag(t)) {
+        if self.tags.iter().any(|t| is_nsfw_tag_or_keyword(t)) {
             return true;
         }
         let lower_title = self.title.to_lowercase();
@@ -170,6 +224,8 @@ impl Default for VisualNovel {
             rating: None,
             vndb_id: None,
             released: None,
+            developer: None,
+            vndb_length_minutes: None,
             run_with_locale_emulator: false,
             is_nsfw: false,
         }
@@ -214,6 +270,68 @@ pub enum LibrarySortMode {
     LastPlayed,
     MostPlaytime,
     RatingDesc,
+    Custom,
+}
+
+impl LibrarySortMode {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Added => "added",
+            Self::RatingDesc => "rating",
+            Self::TitleAsc | Self::TitleDesc => "title",
+            Self::LastPlayed => "last-played",
+            Self::MostPlaytime => "most-playtime",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_key_with_default_desc(key: &str) -> (Self, bool) {
+        match key {
+            "rating" => (Self::RatingDesc, true),
+            "title" => (Self::TitleAsc, false),
+            "last-played" => (Self::LastPlayed, true),
+            "most-playtime" => (Self::MostPlaytime, true),
+            "custom" => (Self::Custom, false),
+            _ => (Self::Added, true),
+        }
+    }
+}
+
+pub fn reorder_custom_ids(
+    all_ordered_ids: &[u64],
+    visible_ids: &[u64],
+    dragged_id: u64,
+    before_id: Option<u64>,
+) -> Vec<u64> {
+    if !all_ordered_ids.contains(&dragged_id) {
+        return all_ordered_ids.to_vec();
+    }
+    if before_id == Some(dragged_id) {
+        return all_ordered_ids.to_vec();
+    }
+
+    let mut reordered: Vec<u64> = all_ordered_ids
+        .iter()
+        .copied()
+        .filter(|&id| id != dragged_id)
+        .collect();
+
+    if let Some(target_id) = before_id
+        && let Some(pos) = reordered.iter().position(|&id| id == target_id)
+    {
+        reordered.insert(pos, dragged_id);
+        return reordered;
+    }
+
+    if let Some(&last_visible) = visible_ids.iter().rev().find(|&&id| id != dragged_id)
+        && let Some(pos) = reordered.iter().position(|&id| id == last_visible)
+    {
+        reordered.insert(pos + 1, dragged_id);
+        return reordered;
+    }
+
+    reordered.push(dragged_id);
+    reordered
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -250,6 +368,8 @@ pub struct AppSettings {
     pub filter_favourites_only: bool,
     #[serde(default)]
     pub filter_status: Option<NovelStatus>,
+    #[serde(default)]
+    pub custom_order: Vec<u64>,
 }
 
 fn default_discord_status_text() -> String {
@@ -275,6 +395,7 @@ impl Default for AppSettings {
             blur_nsfw: false,
             filter_favourites_only: false,
             filter_status: None,
+            custom_order: Vec::new(),
         }
     }
 }
@@ -331,6 +452,24 @@ mod tests {
         }"#;
         let vn: VisualNovel = serde_json::from_str(old_json).expect("Failed to deserialize legacy VN");
         assert_eq!(vn.released, None);
+        assert_eq!(vn.developer, None);
+        assert_eq!(vn.vndb_length_minutes, None);
+    }
+
+    #[test]
+    fn test_launch_mode_roundtrip_and_reorder_custom_ids() {
+        for mode in [LaunchMode::Native, LaunchMode::Wine, LaunchMode::Proton, LaunchMode::Steam] {
+            assert_eq!(LaunchMode::from_key(mode.key()), mode);
+        }
+        assert_eq!(
+            reorder_custom_ids(&[1, 2, 3, 4], &[1, 2, 3, 4], 3, Some(1)),
+            vec![3, 1, 2, 4]
+        );
+        // Filtered shelf moves card relative to visible neighbors while preserving hidden order
+        assert_eq!(
+            reorder_custom_ids(&[1, 2, 3, 4, 5], &[1, 3, 5], 1, None),
+            vec![2, 3, 4, 5, 1]
+        );
     }
 
     #[test]

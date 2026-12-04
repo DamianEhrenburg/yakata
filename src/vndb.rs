@@ -1,3 +1,4 @@
+use crate::models::{is_nsfw_tag_or_keyword, is_nsfw_title};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -37,6 +38,11 @@ pub struct VndbTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct VndbDeveloper {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct VndbSearchResult {
     pub id: String,
     pub title: String,
@@ -46,7 +52,40 @@ pub struct VndbSearchResult {
     #[serde(default)]
     pub rating: Option<f32>,
     #[serde(default)]
+    pub length_minutes: Option<u32>,
+    #[serde(default)]
+    pub developers: Vec<VndbDeveloper>,
+    #[serde(default)]
     pub tags: Vec<VndbTag>,
+}
+
+pub fn format_vndb_developers(developers: &[VndbDeveloper]) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    for dev in developers {
+        let trimmed = dev.name.trim();
+        if !trimmed.is_empty() && !names.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+            names.push(trimmed.to_string());
+        }
+    }
+    if names.is_empty() {
+        None
+    } else {
+        Some(names.join(", "))
+    }
+}
+
+pub fn is_vndb_result_nsfw(result: &VndbSearchResult) -> bool {
+    let is_sexual = result
+        .image
+        .as_ref()
+        .and_then(|img| img.sexual)
+        .unwrap_or(0.0)
+        >= 1.0;
+    let has_ero_tag = result
+        .tags
+        .iter()
+        .any(|t| t.category.as_deref() == Some("ero") || is_nsfw_tag_or_keyword(&t.name));
+    is_sexual || has_ero_tag || is_nsfw_title(&result.title)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -109,7 +148,7 @@ pub async fn search_vns(
 
     let request_body = VndbSearchRequest {
         filters,
-        fields: "id, title, image.url, image.sexual, description, released, rating, tags.name, tags.rating, tags.spoiler, tags.category".to_string(),
+        fields: "id, title, image.url, image.sexual, description, released, rating, length_minutes, developers.name, tags.name, tags.rating, tags.spoiler, tags.category".to_string(),
         sort: sort_opt,
         reverse: reverse_opt,
         results: 20,
@@ -300,5 +339,25 @@ mod tests {
         assert_eq!(parse_vndb_id("v"), None);
         assert_eq!(parse_vndb_id("v17a"), None);
         assert_eq!(parse_vndb_id("Steins;Gate"), None);
+    }
+
+    #[test]
+    fn test_vndb_developers_and_length_deserialization() {
+        let json = r#"{
+            "results": [{
+                "id": "v12402",
+                "title": "The House in Fata Morgana",
+                "released": "2012-12-31",
+                "length_minutes": 2100,
+                "developers": [{"name": "Novectacle"}, {"name": "novectacle"}],
+                "tags": []
+            }]
+        }"#;
+        let parsed: VndbSearchResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.results[0].length_minutes, Some(2100));
+        assert_eq!(
+            format_vndb_developers(&parsed.results[0].developers),
+            Some("Novectacle".to_string())
+        );
     }
 }

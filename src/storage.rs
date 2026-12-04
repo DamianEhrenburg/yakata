@@ -200,6 +200,8 @@ mod tests {
             rating: Some(10),
             vndb_id: Some("v12402".to_string()),
             released: Some("2012-12-31".to_string()),
+            developer: Some("Novectacle".to_string()),
+            vndb_length_minutes: Some(2100),
             run_with_locale_emulator: true,
             is_nsfw: false,
         };

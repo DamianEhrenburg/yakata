@@ -131,7 +131,18 @@ pub fn DetailView(
         .sum();
     let total_playtime_text = format_playtime(total_playtime_seconds);
     let release_year = extract_release_year(vn.released.as_deref()).map(str::to_string);
+    let developer_label = vn
+        .developer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let avg_playtime_label = vn
+        .vndb_length_minutes
+        .filter(|&mins| mins > 0)
+        .map(|mins| format!("~{}", format_playtime(u64::from(mins) * 60)));
     let cover_src = cover_source(vn.clone());
+    let mut is_drop_active = use_signal(|| false);
     let vndb_url = if let Some(ref vid) = vn.vndb_id {
         format!("https://vndb.org/{vid}")
     } else {
@@ -145,7 +156,40 @@ pub fn DetailView(
     let existing_routes_for_key = vn.routes.clone();
     let existing_routes_for_click = vn.routes.clone();
     rsx! {
-        section { class: "detail-panel",
+        section {
+            class: if *is_drop_active.read() { "detail-panel drop-active" } else { "detail-panel" },
+            ondragover: move |evt| {
+                evt.prevent_default();
+                is_drop_active.set(true);
+            },
+            ondragleave: move |_| {
+                is_drop_active.set(false);
+            },
+            ondrop: move |evt| {
+                evt.prevent_default();
+                evt.stop_propagation();
+                is_drop_active.set(false);
+                let paths = crate::views::extract_dropped_paths(&evt);
+                match crate::views::classify_dropped_paths(&paths) {
+                    Some(crate::views::DroppedFileKind::Image(path_str)) => {
+                        on_cover_path_change.call((vn.id, path_str));
+                    }
+                    Some(crate::views::DroppedFileKind::Executable(path_str)) => {
+                        executable_path_draft.set(path_str.clone());
+                        on_executable_path_change.call((vn.id, path_str));
+                    }
+                    Some(crate::views::DroppedFileKind::Folder(folder_str)) => {
+                        if let Some(exe) = crate::views::find_primary_executable_in_folder(
+                            std::path::Path::new(&folder_str),
+                        ) {
+                            let path_str = exe.to_string_lossy().to_string();
+                            executable_path_draft.set(path_str.clone());
+                            on_executable_path_change.call((vn.id, path_str));
+                        }
+                    }
+                    None => {}
+                }
+            },
             div { class: "detail-scroll",
                 div { class: "detail-cover-stage",
                     div { class: "detail-cover-frame",
@@ -206,9 +250,17 @@ pub fn DetailView(
                     div { class: "detail-title-bar",
                         div { class: "detail-title-main",
                             h2 { "{vn.title}" }
-                            if let Some(ref year) = release_year {
+                            if release_year.is_some() || developer_label.is_some() || avg_playtime_label.is_some() {
                                 div { class: "detail-meta-line",
-                                    span { class: "detail-meta-item", "{year}" }
+                                    if let Some(ref year) = release_year {
+                                        span { class: "detail-meta-item", "{year}" }
+                                    }
+                                    if let Some(ref dev) = developer_label {
+                                        span { class: "detail-meta-item detail-meta-dev", "{dev}" }
+                                    }
+                                    if let Some(ref avg) = avg_playtime_label {
+                                        span { class: "detail-meta-item", "{avg}" }
+                                    }
                                 }
                             }
                         }
@@ -593,31 +645,15 @@ pub fn DetailView(
                     div { class: "launch-selector",
                         span { class: "detail-field-label", "Launch mode" }
                         {
-                            let mut launch_opts = vec![DropdownOption::new("native", "Native")];
-                            if cfg!(target_os = "linux") {
-                                launch_opts.push(DropdownOption::new("wine", "Wine"));
-                                launch_opts.push(DropdownOption::new("proton", "Proton"));
-                            }
-                            launch_opts.push(DropdownOption::new("steam", "Steam"));
-                            let cur_val = match vn.launch_mode {
-                                LaunchMode::Native => "native",
-                                LaunchMode::Wine => "wine",
-                                LaunchMode::Proton => "proton",
-                                LaunchMode::Steam => "steam",
-                            }.to_string();
+                            let launch_opts = crate::views::launch_mode_options();
+                            let cur_val = vn.launch_mode.key().to_string();
                             rsx! {
                                 Dropdown {
                                     class: "drop-up".to_string(),
                                     options: launch_opts,
                                     selected_value: cur_val,
                                     on_select: move |val: String| {
-                                        let launch_mode = match val.as_str() {
-                                            "wine" => LaunchMode::Wine,
-                                            "proton" => LaunchMode::Proton,
-                                            "steam" => LaunchMode::Steam,
-                                            _ => LaunchMode::Native,
-                                        };
-                                        on_launch_mode_change.call((vn.id, launch_mode));
+                                        on_launch_mode_change.call((vn.id, LaunchMode::from_key(&val)));
                                     },
                                 }
                             }
