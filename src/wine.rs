@@ -6,26 +6,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::Command;
-///a wine runner detected on the system
 #[derive(Debug, Clone, PartialEq)]
 pub struct WineRunner {
     pub name: String,
     pub binary_path: String,
 }
-///a proton runner detected on the system
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProtonRunner {
     pub name: String,
     pub path: String,
 }
-///a steam-created wine prefix
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SteamPrefix {
     pub app_id: String,
     pub game_name: Option<String>,
     pub path: String,
 }
-///finds wine runners
+
 #[cfg(target_os = "linux")]
 pub fn detect_wine_runners() -> Vec<WineRunner> {
     let mut runners = Vec::new();
@@ -51,7 +50,6 @@ pub fn detect_wine_runners() -> Vec<WineRunner> {
     Vec::new()
 }
 
-///find proton runners
 #[cfg(target_os = "linux")]
 pub fn detect_proton_runners() -> Vec<ProtonRunner> {
     let mut runners = Vec::new();
@@ -80,7 +78,6 @@ pub fn detect_proton_runners() -> Vec<ProtonRunner> {
     Vec::new()
 }
 
-///find wine prefixes made by steam
 #[cfg(target_os = "linux")]
 pub fn detect_steam_prefixes() -> Vec<SteamPrefix> {
     let mut prefixes = Vec::new();
@@ -146,7 +143,11 @@ fn add_proton_runners_from_directory(runners: &mut Vec<ProtonRunner>, directory:
             Some(name) => name.to_string_lossy().to_string(),
             None => continue,
         };
-        let proton_path = proton_directory.to_string_lossy().to_string();
+        let proton_path = proton_directory
+            .canonicalize()
+            .unwrap_or(proton_directory)
+            .to_string_lossy()
+            .to_string();
         let already_exists = runners.iter().any(|existing| existing.path == proton_path);
         if !already_exists {
             runners.push(ProtonRunner {
@@ -248,27 +249,30 @@ fn add_steam_prefixes_from_directory(prefixes: &mut Vec<SteamPrefix>, directory:
         }
     }
 }
-///returns the real home dir when running flatpak
 #[cfg(target_os = "linux")]
 fn host_home_dir() -> Option<PathBuf> {
-    if env::var_os("FLATPAK_ID").is_none() {
-        return env::var_os("HOME").map(PathBuf::from);
-    }
-    let output = Command::new("flatpak-spawn")
-        .args(["--host", "sh", "-c", "printf %s \"$HOME\""])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let home = String::from_utf8(output.stdout).ok()?;
-    if home.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(home))
-    }
+    static HOST_HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOST_HOME
+        .get_or_init(|| {
+            if env::var_os("FLATPAK_ID").is_none() {
+                return env::var_os("HOME").map(PathBuf::from);
+            }
+            let output = Command::new("flatpak-spawn")
+                .args(["--host", "sh", "-c", "printf %s \"$HOME\""])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let home = String::from_utf8(output.stdout).ok()?;
+            if home.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(home))
+            }
+        })
+        .clone()
 }
-///get the steam game name from the .acf file for use in prefix stuff
 #[cfg(target_os = "linux")]
 fn steam_game_name(compatdata_directory: &Path, app_id: &str) -> Option<String> {
     let steamapps_directory = compatdata_directory.parent()?.parent()?;

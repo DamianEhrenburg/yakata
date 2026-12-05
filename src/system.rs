@@ -1,24 +1,54 @@
 use std::io;
 use std::path::Path;
+#[cfg(target_os = "windows")]
+use std::path::{Component, Prefix};
 use std::process::Command;
-///opens a folder
+
 pub fn open_folder(path: &Path) -> Result<(), io::Error> {
-    let mut command = if cfg!(target_os = "windows") {
+    let canonical = std::fs::canonicalize(path)?;
+    if !canonical.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Target path is not a directory",
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if canonical.components().any(|c| {
+            matches!(
+                c,
+                Component::Prefix(p) if matches!(p.kind(), Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _))
+            )
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Network UNC paths are not allowed",
+            ));
+        }
+        let raw = canonical.to_string_lossy();
+        let display_path = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
         let mut command = Command::new("explorer");
-        command.arg(path);
-        command
-    } else {
+        command.arg(display_path);
+        command.spawn()?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
         let mut command = Command::new("xdg-open");
-        command.arg(path);
-        command
-    };
-    command.spawn()?;
-    Ok(())
+        command.arg(&canonical);
+        let mut child = command.spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
 }
-///finds the absolute path of a command
+
 pub fn find_host_command(command_name: String) -> Option<String> {
-    let output = if std::env::var_os("FLATPAK_ID").is_some() {
-        Command::new("flatpak-spawn")
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        let output = Command::new("flatpak-spawn")
             .args([
                 "--host",
                 "sh",
@@ -28,24 +58,24 @@ pub fn find_host_command(command_name: String) -> Option<String> {
                 &command_name,
             ])
             .output()
-    } else {
-        Command::new("sh")
-            .args(["-lc", "command -v -- \"$1\"", "sh", &command_name])
-            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = String::from_utf8(output.stdout).ok()?;
+        let path = path.trim();
+        return (!path.is_empty()).then(|| path.to_string());
     }
-    .ok()?;
-    if !output.status.success() {
-        return None;
+
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(&command_name);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().to_string());
+        }
     }
-    let path = String::from_utf8(output.stdout).ok()?;
-    let path = path.trim();
-    if path.is_empty() {
-        None
-    } else {
-        Some(path.to_string())
-    }
+    None
 }
-///returns whether umu launcher is found or not
 #[cfg(target_os = "linux")]
 pub fn umu_launcher_is_available() -> bool {
     if std::env::var_os("FLATPAK_ID").is_some() {
@@ -59,7 +89,6 @@ pub fn umu_launcher_is_available() -> bool {
 pub fn umu_launcher_is_available() -> bool {
     false
 }
-///return true when a path is coming from /run/flatpak/doc/
 pub fn is_flatpak_document_portal_path(path: &str) -> bool {
     if path.starts_with("/run/flatpak/doc/") {
         return true;
@@ -74,7 +103,8 @@ pub fn is_flatpak_document_portal_path(path: &str) -> bool {
 }
 
 pub fn is_safe_url(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://") || url.starts_with("steam://")
+    !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("steam://"))
 }
 
 pub fn percent_encode(input: &str) -> String {
@@ -91,6 +121,37 @@ pub fn percent_encode(input: &str) -> String {
         }
     }
     encoded
+}
+
+pub fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 pub fn open_url(url: &str) -> Result<(), io::Error> {
@@ -130,7 +191,10 @@ pub fn open_url(url: &str) -> Result<(), io::Error> {
 
     #[cfg(not(target_os = "windows"))]
     {
-        Command::new("xdg-open").arg(url).spawn()?;
+        let mut child = Command::new("xdg-open").arg(url).spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 }
@@ -179,22 +243,32 @@ pub async fn check_latest_github_release() -> Option<String> {
         .strip_prefix('v')
         .or_else(|| tag.strip_prefix('V'))
         .unwrap_or(tag);
-    let remote_ver = parse_semver(remote_ver_str)?;
-    let local_ver = parse_semver(env!("CARGO_PKG_VERSION"))?;
+    let (remote_ver, remote_is_pre) = parse_semver(remote_ver_str)?;
+    let (local_ver, local_is_pre) = parse_semver(env!("CARGO_PKG_VERSION"))?;
 
-    if remote_ver > local_ver {
+    if (remote_ver > local_ver && (!remote_is_pre || local_is_pre))
+        || (remote_ver == local_ver && local_is_pre && !remote_is_pre)
+    {
         Some(tag.to_string())
     } else {
         None
     }
 }
 
-fn parse_semver(v: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = v.split('.');
+fn parse_semver(v: &str) -> Option<((u32, u32, u32), bool)> {
+    let core_no_build = v.split('+').next()?;
+    let (version_part, is_prerelease) = match core_no_build.split_once('-') {
+        Some((main_part, _pre)) => (main_part, true),
+        None => (core_no_build, false),
+    };
+    let mut parts = version_part.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.split('-').next()?.parse().ok()?;
-    Some((major, minor, patch))
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(((major, minor, patch), is_prerelease))
 }
 
 #[cfg(test)]
@@ -203,9 +277,9 @@ mod tests {
 
     #[test]
     fn test_parse_semver() {
-        assert_eq!(parse_semver("0.3.0"), Some((0, 3, 0)));
-        assert_eq!(parse_semver("1.2.3-beta"), Some((1, 2, 3)));
-        assert!(parse_semver("0.3.0") > parse_semver("0.2.1"));
+        assert_eq!(parse_semver("0.3.0"), Some(((0, 3, 0), false)));
+        assert_eq!(parse_semver("1.2.3-beta+build7"), Some(((1, 2, 3), true)));
+        assert!(parse_semver("0.3.0").unwrap().0 > parse_semver("0.2.1").unwrap().0);
         assert_eq!(parse_semver("invalid"), None);
     }
 
@@ -214,9 +288,20 @@ mod tests {
         assert!(is_safe_url("https://vndb.org/v17"));
         assert!(is_safe_url("http://example.com"));
         assert!(is_safe_url("steam://rungameid/12345"));
+        assert!(!is_safe_url("https://vndb.org/v17\ncalc"));
+        assert!(!is_safe_url("https://vndb.org/v17 /bad"));
         assert!(!is_safe_url("file:///C:/Windows/notepad.exe"));
         assert!(!is_safe_url("javascript:alert(1)"));
         assert!(!is_safe_url("cmd.exe /c calc"));
+    }
+
+    #[test]
+    fn test_open_folder_rejects_non_directory() {
+        let tmp = std::env::temp_dir().join(format!("yakata_open_dir_test_{}.txt", std::process::id()));
+        std::fs::write(&tmp, "not a dir").unwrap();
+        let err = open_folder(&tmp).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
@@ -227,6 +312,10 @@ mod tests {
             "Fate%2Fstay+night+%26+hollow"
         );
         assert_eq!(percent_encode("桜"), "%E6%A1%9C");
+        assert_eq!(
+            percent_decode(&percent_encode(r"C:\Games\Fata Morgana\桜 cover (1).png")),
+            r"C:\Games\Fata Morgana\桜 cover (1).png"
+        );
     }
 
     #[test]

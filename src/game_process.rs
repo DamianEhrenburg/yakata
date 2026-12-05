@@ -54,7 +54,7 @@ pub fn wait_for_game_exit(
             false
         };
 
-        if folder_running {
+        if folder_running || (!is_steam && folder.is_empty() && child_running) {
             seen_game_process = true;
         }
 
@@ -157,12 +157,20 @@ fn game_process_running(folder: &str) -> bool {
             }
         }
         if let Ok(command_line) = std::fs::read(process_directory.join("cmdline")) {
-            let in_folder = command_line
+            let mut args = command_line
                 .split(|byte| *byte == 0)
                 .filter(|argument| !argument.is_empty())
-                .any(|argument| is_inside_folder(&String::from_utf8_lossy(argument), folder));
-            if in_folder {
-                return true;
+                .map(|arg| String::from_utf8_lossy(arg));
+            if let Some(first_arg) = args.next() {
+                if is_inside_folder(&first_arg, folder) {
+                    return true;
+                }
+                let lower = first_arg.to_ascii_lowercase();
+                if (lower.contains("wine") || lower.contains("proton"))
+                    && args.any(|arg| is_inside_folder(&arg, folder))
+                {
+                    return true;
+                }
             }
         }
     }

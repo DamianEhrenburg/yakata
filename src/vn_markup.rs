@@ -7,6 +7,32 @@ pub enum DescriptionPart {
     Spoiler(Vec<DescriptionPart>),
 }
 pub fn parse_description(description: String) -> Vec<DescriptionPart> {
+    fn find_matching_spoiler_end(after_open: &str) -> Option<usize> {
+        let mut depth = 1usize;
+        let mut pos = 0usize;
+        while pos < after_open.len() {
+            let slice = &after_open[pos..];
+            let next_open = slice.find("[spoiler]");
+            let next_close = slice.find("[/spoiler]");
+            match (next_open, next_close) {
+                (_, None) => return None,
+                (Some(open_rel), Some(close_rel)) if open_rel < close_rel => {
+                    depth += 1;
+                    pos += open_rel + "[spoiler]".len();
+                }
+                (_, Some(close_rel)) => {
+                    depth -= 1;
+                    let close_abs = pos + close_rel;
+                    if depth == 0 {
+                        return Some(close_abs);
+                    }
+                    pos = close_abs + "[/spoiler]".len();
+                }
+            }
+        }
+        None
+    }
+
     let mut parts = Vec::new();
     let mut remaining = description.as_str();
     while !remaining.is_empty() {
@@ -43,7 +69,7 @@ pub fn parse_description(description: String) -> Vec<DescriptionPart> {
             }
         }
         if let Some(rest) = remaining.strip_prefix("[spoiler]")
-            && let Some(end_index) = rest.find("[/spoiler]")
+            && let Some(end_index) = find_matching_spoiler_end(rest)
         {
             let spoiler_text = rest[..end_index].to_string();
             let spoiler_parts = parse_description(spoiler_text);
@@ -137,6 +163,16 @@ mod tests {
                 DescriptionPart::Text("Critical ".to_string()),
                 DescriptionPart::Bold("plot".to_string()),
                 DescriptionPart::Text(" point".to_string()),
+            ])]
+        );
+
+        let deep = parse_description("[spoiler]outer [spoiler]inner[/spoiler] tail[/spoiler]".to_string());
+        assert_eq!(
+            deep,
+            vec![DescriptionPart::Spoiler(vec![
+                DescriptionPart::Text("outer ".to_string()),
+                DescriptionPart::Spoiler(vec![DescriptionPart::Text("inner".to_string())]),
+                DescriptionPart::Text(" tail".to_string()),
             ])]
         );
     }

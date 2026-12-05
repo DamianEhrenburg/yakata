@@ -1,7 +1,15 @@
 use crate::models::{AppSettings, VisualNovel};
+use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{fs, io};
+
+const MAX_IMPORT_JSON_BYTES: u64 = 32 * 1024 * 1024;
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static LEGACY_MIGRATION_DONE: OnceLock<()> = OnceLock::new();
 
 fn library_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -33,14 +41,25 @@ pub fn yakata_data_dir() -> Result<PathBuf, io::Error> {
         }
     };
     let yakata_dir = data_dir.join("yakata");
-    let kakera_dir = data_dir.join("kakera");
-    if !yakata_dir.join("library_json").exists() && kakera_dir.join("library_json").exists() {
-        let _ = fs::create_dir_all(&yakata_dir);
-        let _ = fs::copy(kakera_dir.join("library_json"), yakata_dir.join("library_json"));
-        if kakera_dir.join("settings.json").exists() && !yakata_dir.join("settings.json").exists() {
-            let _ = fs::copy(kakera_dir.join("settings.json"), yakata_dir.join("settings.json"));
+    LEGACY_MIGRATION_DONE.get_or_init(|| {
+        let kakera_dir = data_dir.join("kakera");
+        if !yakata_dir.join("library_json").exists() && kakera_dir.join("library_json").exists() {
+            let _ = fs::create_dir_all(&yakata_dir);
+            let _ = fs::copy(
+                kakera_dir.join("library_json"),
+                yakata_dir.join("library_json"),
+            );
+            if kakera_dir.join("settings.json").exists()
+                && !yakata_dir.join("settings.json").exists()
+            {
+                let _ = fs::copy(
+                    kakera_dir.join("settings.json"),
+                    yakata_dir.join("settings.json"),
+                );
+            }
         }
-    }
+    });
+    fs::create_dir_all(&yakata_dir)?;
     Ok(yakata_dir)
 }
 
@@ -61,10 +80,87 @@ fn write_json_atomic(target_path: &Path, json_text: &str) -> Result<(), io::Erro
         ));
     };
     fs::create_dir_all(parent_dir)?;
-    let temp_file = target_path.with_extension("tmp");
-    fs::write(&temp_file, json_text)?;
-    fs::rename(&temp_file, target_path)?;
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data");
+    let temp_file = parent_dir.join(format!("{base_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> Result<(), io::Error> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_file)?;
+        file.write_all(json_text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp_file, target_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&temp_file);
+        return Err(err);
+    }
     Ok(())
+}
+
+fn clean_opt_string(opt: &mut Option<String>) {
+    if let Some(val) = opt {
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            *opt = None;
+        } else if trimmed.len() != val.len() {
+            *val = trimmed.to_string();
+        }
+    }
+}
+
+pub fn normalize_imported_library(library: &mut [VisualNovel]) {
+    let mut used_ids = HashSet::with_capacity(library.len());
+    let mut next_fallback = 1u64;
+    for vn in library.iter() {
+        if vn.id != 0 && vn.id != u64::MAX {
+            used_ids.insert(vn.id);
+        }
+    }
+    for vn in library.iter_mut() {
+        if vn.id == 0 || vn.id == u64::MAX {
+            while used_ids.contains(&next_fallback) {
+                next_fallback = next_fallback.saturating_add(1);
+            }
+            vn.id = next_fallback;
+            used_ids.insert(next_fallback);
+        }
+        let trimmed_title = vn.title.trim();
+        if trimmed_title.is_empty() {
+            vn.title = "Untitled".to_string();
+        } else if trimmed_title.len() != vn.title.len() {
+            vn.title = trimmed_title.to_string();
+        }
+        vn.rating = vn.rating.map(|r| r.clamp(1, 10));
+        clean_opt_string(&mut vn.cover_url);
+        clean_opt_string(&mut vn.cover_path);
+        clean_opt_string(&mut vn.executable_path);
+        clean_opt_string(&mut vn.game_folder);
+        for session in &mut vn.play_sessions {
+            session.vn_id = vn.id;
+        }
+    }
+    let mut seen_ids = HashSet::with_capacity(library.len());
+    for vn in library.iter_mut() {
+        if !seen_ids.insert(vn.id) {
+            while seen_ids.contains(&next_fallback) || used_ids.contains(&next_fallback) {
+                next_fallback = next_fallback.saturating_add(1);
+            }
+            vn.id = next_fallback;
+            seen_ids.insert(vn.id);
+            for session in &mut vn.play_sessions {
+                session.vn_id = vn.id;
+            }
+        }
+    }
 }
 
 fn read_library_unlocked() -> Result<Vec<VisualNovel>, io::Error> {
@@ -99,13 +195,20 @@ pub fn save_library(library: Vec<VisualNovel>) -> Result<(), io::Error> {
 
 pub fn export_library_backup(dest_path: &Path, library: &[VisualNovel]) -> Result<(), io::Error> {
     let json_text = serde_json::to_string_pretty(library)?;
-    fs::write(dest_path, json_text)?;
-    Ok(())
+    write_json_atomic(dest_path, &json_text)
 }
 
 pub fn import_library_backup(src_path: &Path) -> Result<Vec<VisualNovel>, io::Error> {
+    let meta = fs::metadata(src_path)?;
+    if meta.len() > MAX_IMPORT_JSON_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Backup file exceeds 32 MB size limit",
+        ));
+    }
     let json_text = fs::read_to_string(src_path)?;
-    let library = parse_library_json(&json_text)?;
+    let mut library = parse_library_json(&json_text)?;
+    normalize_imported_library(&mut library);
     let _guard = library_lock().lock().unwrap_or_else(|e| e.into_inner());
     write_library_unlocked(&library)?;
     Ok(library)
@@ -229,5 +332,57 @@ mod tests {
         assert!(!target.with_extension("tmp").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_normalize_imported_library_fixes_duplicates_max_id_and_rating() {
+        let base = VisualNovel {
+            id: 5,
+            title: "  Novel A  ".to_string(),
+            cover_url: Some("   ".to_string()),
+            cover_path: None,
+            description: None,
+            is_favourite: false,
+            tags: Vec::new(),
+            executable_path: Some("".to_string()),
+            game_folder: None,
+            launch_mode: LaunchMode::Native,
+            steam_app_id: None,
+            wine_binary: None,
+            wine_prefix: None,
+            wine_locale: None,
+            proton_path: None,
+            umu_game_id: String::new(),
+            launch_arguments: String::new(),
+            launch_environment: String::new(),
+            notes: String::new(),
+            routes: Vec::new(),
+            active_route: None,
+            play_sessions: Vec::new(),
+            status: None,
+            rating: Some(25),
+            vndb_id: None,
+            released: None,
+            developer: None,
+            vndb_length_minutes: None,
+            run_with_locale_emulator: false,
+            is_nsfw: false,
+        };
+        let mut dup = base.clone();
+        dup.title = "  ".to_string();
+        let mut max_vn = base.clone();
+        max_vn.id = u64::MAX;
+
+        let mut list = vec![base, dup, max_vn];
+        normalize_imported_library(&mut list);
+
+        let ids: HashSet<u64> = list.iter().map(|v| v.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(!ids.contains(&u64::MAX));
+        assert_eq!(list[0].title, "Novel A");
+        assert_eq!(list[0].cover_url, None);
+        assert_eq!(list[0].executable_path, None);
+        assert_eq!(list[0].rating, Some(10));
+        assert_eq!(list[1].title, "Untitled");
     }
 }

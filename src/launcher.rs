@@ -77,11 +77,15 @@ game_process=$!
 
 while kill -0 "$game_process" 2>/dev/null; do
     if [[ -s "$request_file" ]]; then
-        tool_path="$(head -n 1 "$request_file")"
-        rm -f "$request_file"
-
-        echo "Launching tool: $tool_path" >> "$log_file"
-        "$proton_runner" run "$tool_path" >> "$log_file" 2>&1 &
+        work_file="$request_file.work.$$"
+        if mv "$request_file" "$work_file" 2>/dev/null; then
+            tool_path="$(head -n 1 "$work_file")"
+            rm -f "$work_file"
+            if [[ -n "$tool_path" ]]; then
+                echo "Launching tool: $tool_path" >> "$log_file"
+                "$proton_runner" run "$tool_path" >> "$log_file" 2>&1 &
+            fi
+        fi
     fi
 
     sleep 0.25
@@ -191,9 +195,17 @@ pub struct LaunchOptions {
     pub leproc_path: Option<String>,
 }
 
+fn should_verify_native_executable_locally(launch_mode: LaunchMode, has_flatpak_id: bool) -> bool {
+    launch_mode == LaunchMode::Native && !has_flatpak_id
+}
+
 pub fn launch_executable(options: LaunchOptions) -> Result<Option<Child>, io::Error> {
     let path = PathBuf::from(&options.executable_path);
-    if options.launch_mode == LaunchMode::Native && !path.is_file() {
+    if should_verify_native_executable_locally(
+        options.launch_mode.clone(),
+        std::env::var_os("FLATPAK_ID").is_some(),
+    ) && !path.is_file()
+    {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("Executable not found: {}", path.display()),
@@ -351,8 +363,28 @@ pub fn launch_steam_tool(
         ));
     }
 
+    let tool_str = path.to_string_lossy();
+    if tool_str.contains('\n') || tool_str.contains('\r') || tool_str.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Tool path contains forbidden control characters",
+        ));
+    }
+
     let request_path = tools_directory.join(format!("tool-request-{app_id}"));
-    fs::write(request_path, format!("{}\n", path.display()))?;
+    let temp_request_path =
+        tools_directory.join(format!("tool-request-{app_id}.{}.tmp", std::process::id()));
+    let payload = format!("{}\n", path.display());
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_request_path)?;
+        file.write_all(payload.as_bytes())?;
+        file.sync_all()?;
+    }
+    fs::rename(&temp_request_path, &request_path)?;
 
     Ok(ToolLaunch::Queued)
 }
@@ -361,6 +393,7 @@ pub fn launch_steam_tool(
 pub fn install_steam_tool_wrapper() -> Result<String, io::Error> {
     let tools_directory = yakata_data_dir()?.join("steam-tools");
     fs::create_dir_all(&tools_directory)?;
+    let _ = fs::set_permissions(&tools_directory, fs::Permissions::from_mode(0o700));
 
     let wrapper_path = tools_directory.join("yakata-steam-wrapper");
     let helper_path = tools_directory.join("yakata-steam-helper");
@@ -373,10 +406,16 @@ pub fn install_steam_tool_wrapper() -> Result<String, io::Error> {
 
 #[cfg(target_os = "linux")]
 fn write_executable_script(path: PathBuf, contents: String) -> Result<(), io::Error> {
-    fs::write(&path, contents)?;
-
-    let permissions = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(path, permissions)?;
+    use std::io::Write;
+    let temp_path = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o700))?;
+    fs::rename(&temp_path, &path)?;
 
     Ok(())
 }
@@ -398,6 +437,7 @@ fn host_command(
         for (name, value) in environment {
             command.arg(format!("--env={name}={value}"));
         }
+        command.arg("--");
         command.arg(program);
         command
     } else {
@@ -526,5 +566,13 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn test_should_verify_native_executable_locally_skips_flatpak_host_paths() {
+        assert!(should_verify_native_executable_locally(LaunchMode::Native, false));
+        assert!(!should_verify_native_executable_locally(LaunchMode::Native, true));
+        assert!(!should_verify_native_executable_locally(LaunchMode::Wine, false));
+        assert!(!should_verify_native_executable_locally(LaunchMode::Steam, false));
     }
 }
