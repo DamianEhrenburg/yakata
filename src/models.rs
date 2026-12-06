@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::cmp::PartialEq;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub enum LaunchMode {
@@ -344,11 +343,13 @@ pub enum LibraryFilterMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppSettings {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub discord_rich_presence_enabled: bool,
+    #[serde(default)]
+    pub discord_app_name: String,
     #[serde(default = "default_discord_status_text")]
     pub discord_status_text: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub discord_show_active_route: bool,
     #[serde(default)]
     pub discord_custom_cover_url: String,
@@ -376,6 +377,10 @@ fn default_discord_status_text() -> String {
     "Reading".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_sort_descending() -> bool {
     true
 }
@@ -384,6 +389,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             discord_rich_presence_enabled: true,
+            discord_app_name: String::new(),
             discord_status_text: default_discord_status_text(),
             discord_show_active_route: true,
             discord_custom_cover_url: String::new(),
@@ -499,5 +505,14 @@ mod tests {
             ..Default::default()
         };
         assert!(title_nsfw.effective_nsfw());
+    }
+
+    #[test]
+    fn test_settings_defaults_from_empty_json() {
+        let parsed: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(parsed.discord_rich_presence_enabled);
+        assert!(parsed.discord_show_active_route);
+        assert_eq!(parsed.discord_status_text, "Reading");
+        assert!(parsed.library_sort_descending);
     }
 }
