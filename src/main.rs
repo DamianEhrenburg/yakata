@@ -11,7 +11,10 @@ mod vn_markup;
 mod vndb;
 mod wine;
 
-use covers::{cache_cover_image, clear_unused_cached_covers, cover_cache_stats, format_byte_size};
+use covers::{
+    cache_cover_image, clear_unused_cached_covers, cover_cache_stats, find_cached_cover_for_url,
+    format_byte_size, validate_and_read_local_image,
+};
 use discord_presence::DiscordPresence;
 #[cfg(target_os = "linux")]
 use launcher::install_steam_tool_wrapper;
@@ -27,11 +30,11 @@ use storage::{
     yakata_data_dir, load_library, load_settings, save_library,
     save_settings,
 };
-use system::{is_flatpak_document_portal_path, open_folder, umu_launcher_is_available};
+use system::{is_flatpak_document_portal_path, open_folder, percent_decode, umu_launcher_is_available};
 use views::{
-    AddVnForm, DetailView, Dropdown, DropdownOption, DroppedFileKind, LibraryView, NewVN,
-    PendingAddPayload, SettingsView, classify_dropped_paths, extract_dropped_paths,
-    invalidate_cover_cache, local_path_to_data_url,
+    AddTab, AddVnForm, DetailView, Dropdown, DropdownOption, LibraryCardItem, LibraryView, NewVN,
+    PendingAddPayload, SettingsView, collect_dropped_batch, extract_dropped_paths,
+    invalidate_cover_cache, local_path_to_asset_url,
     icons::{BookmarkActionIcon, CloseIcon, PlusIcon, SortArrowIcon, WindowCloseIcon, WindowMaxIcon, WindowMinIcon},
 };
 
@@ -43,13 +46,15 @@ use dioxus::desktop::{
         event::{Event, WindowEvent},
         window::ResizeDirection,
     },
+    wry::http::Response as HttpResponse,
 };
 use dioxus::html::input_data::keyboard_types::{Code, Key, Modifiers};
 use dioxus::prelude::*;
-use std::collections::HashSet;
+use std::borrow::{Borrow, Cow};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{
-    OnceLock,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -58,6 +63,11 @@ use std::thread;
 const MAIN_CSS: Asset = asset!("/assets/main.css");
 const BG_IMAGE: Asset = asset!("/assets/yakata_bg.jpg");
 const LOGO_IMAGE: Asset = asset!("/assets/yakatalogo.png");
+const DISPLAY_FONT_LATIN: Asset = asset!("/assets/fonts/CormorantGaramond-SemiBold-Latin.woff2");
+const DISPLAY_FONT_LATIN_EXT: Asset =
+    asset!("/assets/fonts/CormorantGaramond-SemiBold-LatinExt.woff2");
+const DISPLAY_FONT_CYRILLIC: Asset =
+    asset!("/assets/fonts/CormorantGaramond-SemiBold-Cyrillic.woff2");
 static SAVE_JOB_TX: OnceLock<mpsc::Sender<SaveJob>> = OnceLock::new();
 static LIBRARY_SAVE_LOCKED: AtomicBool = AtomicBool::new(false);
 static SETTINGS_SAVE_LOCKED: AtomicBool = AtomicBool::new(false);
@@ -75,9 +85,94 @@ fn flush_save_jobs() {
     }
 }
 
+fn build_http_response(
+    status: u16,
+    content_type: &'static str,
+    body: Cow<'static, [u8]>,
+    cache_immutable: bool,
+) -> HttpResponse<Cow<'static, [u8]>> {
+    let mut builder = HttpResponse::builder()
+        .status(status)
+        .header("Content-Type", content_type)
+        .header("X-Content-Type-Options", "nosniff");
+    if cache_immutable {
+        builder = builder.header("Cache-Control", "public, max-age=31536000, immutable");
+    }
+    builder.body(body).unwrap_or_else(|_| {
+        HttpResponse::new(Cow::Borrowed(b"Internal Server Error" as &[u8]))
+    })
+}
+
+fn extract_yakata_local_path(
+    request: &dioxus::desktop::wry::http::Request<Vec<u8>>,
+) -> Option<String> {
+    if request.uri().path() != "/local" {
+        return None;
+    }
+    let query = request.uri().query()?;
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=')
+            && key == "path"
+        {
+            let decoded = percent_decode(value);
+            if !decoded.trim().is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
 fn main() {
     let config = Config::new()
         .with_custom_head(r#"<meta name="color-scheme" content="dark"><style>html,body{background-color:#0b0c10;margin:0;}.logo-image{max-width:140px;height:auto;}.app-frame{visibility:hidden;}</style>"#.to_string())
+        .with_asynchronous_custom_protocol("yakata", |_webview_id, request, responder| {
+            let Some(path_str) = extract_yakata_local_path(&request) else {
+                responder.respond(build_http_response(
+                    404,
+                    "text/plain; charset=utf-8",
+                    Cow::Borrowed(b"Not Found"),
+                    false,
+                ));
+                return;
+            };
+            tokio::spawn(async move {
+                let response = match tokio::task::spawn_blocking(move || {
+                    validate_and_read_local_image(&path_str)
+                })
+                .await
+                {
+                    Ok(Ok((bytes, mime))) => {
+                        build_http_response(200, mime, Cow::Owned(bytes), true)
+                    }
+                    Ok(Err(403)) => build_http_response(
+                        403,
+                        "text/plain; charset=utf-8",
+                        Cow::Borrowed(b"Forbidden"),
+                        false,
+                    ),
+                    Ok(Err(413)) => build_http_response(
+                        413,
+                        "text/plain; charset=utf-8",
+                        Cow::Borrowed(b"Payload Too Large"),
+                        false,
+                    ),
+                    Ok(Err(415)) => build_http_response(
+                        415,
+                        "text/plain; charset=utf-8",
+                        Cow::Borrowed(b"Unsupported Media Type"),
+                        false,
+                    ),
+                    _ => build_http_response(
+                        404,
+                        "text/plain; charset=utf-8",
+                        Cow::Borrowed(b"Not Found"),
+                        false,
+                    ),
+                };
+                responder.respond(response);
+            });
+        })
         .with_custom_event_handler(|event, _| {
             if matches!(
                 event,
@@ -144,8 +239,42 @@ enum SaveJob {
 }
 
 #[component]
+fn DisplayFontStyle() -> Element {
+    rsx! {
+        style {
+            r#"
+@font-face {{
+    font-family: "Cormorant Garamond";
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('{DISPLAY_FONT_CYRILLIC}') format('woff2');
+    unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}}
+@font-face {{
+    font-family: "Cormorant Garamond";
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('{DISPLAY_FONT_LATIN_EXT}') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}}
+@font-face {{
+    font-family: "Cormorant Garamond";
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('{DISPLAY_FONT_LATIN}') format('woff2');
+    unicode-range: U+0000-002C, U+002E-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-200F, U+2011-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}}
+"#
+        }
+    }
+}
+
+#[component]
 fn BackgroundStyle(custom_path: Option<String>) -> Element {
-    let bg_style = match custom_path.as_deref().and_then(local_path_to_data_url) {
+    let bg_style = match custom_path.as_deref().and_then(local_path_to_asset_url) {
         Some(url) => format!("--app-bg-image: url('{url}');"),
         None => format!("--app-bg-image: url('{BG_IMAGE}');"),
     };
@@ -158,7 +287,7 @@ fn BackgroundStyle(custom_path: Option<String>) -> Element {
 
 #[component]
 fn App() -> Element {
-    let (saved_library, library_load_error) = match load_library() {
+    let (mut saved_library, library_load_error) = match load_library() {
         Ok(library) => {
             LIBRARY_SAVE_LOCKED.store(false, Ordering::SeqCst);
             (library, None)
@@ -172,6 +301,8 @@ fn App() -> Element {
             )
         }
     };
+    let (startup_cover_jobs, startup_covers_modified) =
+        repair_missing_cached_covers(&mut saved_library);
 
     let (saved_settings, settings_load_error) = match load_settings() {
         Ok(settings) => {
@@ -208,7 +339,10 @@ fn App() -> Element {
     let mut settings = use_signal(move || saved_settings);
 
     let mut search_query = use_signal(String::new);
+    let mut debounced_search_query = use_signal(String::new);
+    let mut search_debounce_token = use_signal(|| 0u64);
     let mut show_add_form = use_signal(|| false);
+    let mut add_initial_tab = use_signal(|| AddTab::Single);
     let mut pending_add_drop = use_signal(|| None::<PendingAddPayload>);
 
     let mut library_sort_mode = use_signal(|| saved_library_sort_mode);
@@ -221,8 +355,11 @@ fn App() -> Element {
 
     let mut search_input_node = use_signal(|| None::<Rc<MountedData>>);
     let mut add_button_node = use_signal(|| None::<Rc<MountedData>>);
+    let mut empty_add_button_node = use_signal(|| None::<Rc<MountedData>>);
     let mut focus_search_pending = use_signal(|| false);
     let mut cache_stats_rev = use_signal(|| 0u64);
+    let mut library_generation = use_signal(|| 0u64);
+    let detected_leproc_path = use_hook(launcher::detect_leproc_path);
 
     let cached_cover_stats = use_memo(move || {
         let _ = *cache_stats_rev.read();
@@ -264,23 +401,46 @@ fn App() -> Element {
         let _ = SAVE_JOB_TX.set(job_tx.clone());
 
         std::thread::spawn(move || {
-            while let Ok(job) = job_rx.recv() {
-                match job {
+            while let Ok(first_job) = job_rx.recv() {
+                let mut pending_library: Option<(Vec<VisualNovel>, String)> = None;
+                let mut pending_settings: Option<AppSettings> = None;
+                let mut pending_flushes: Vec<mpsc::SyncSender<()>> = Vec::new();
+
+                let mut ingest = |job: SaveJob| match job {
                     SaveJob::Library { data, error_message } => {
-                        if let Err(error) = save_library(data) {
-                            eprintln!("{error_message}: {error}");
-                            let _ = err_tx.send(format!("{error_message}: {error}"));
-                        }
+                        pending_library = Some((data, error_message));
                     }
-                    SaveJob::Settings(settings) => {
-                        if let Err(error) = save_settings(settings) {
-                            eprintln!("Could not save settings: {error}");
-                            let _ = err_tx.send(format!("Could not save settings: {error}"));
-                        }
+                    SaveJob::Settings(s) => {
+                        pending_settings = Some(s);
                     }
                     SaveJob::Flush(done_tx) => {
-                        let _ = done_tx.send(());
+                        pending_flushes.push(done_tx);
                     }
+                };
+
+                ingest(first_job);
+                while let Ok(next_job) = job_rx.try_recv() {
+                    ingest(next_job);
+                }
+
+                if let Some((data, error_message)) = pending_library {
+                    if LIBRARY_SAVE_LOCKED.load(Ordering::SeqCst) {
+                        eprintln!("Skipping queued library save while initial load error is active");
+                    } else if let Err(error) = save_library(data) {
+                        eprintln!("{error_message}: {error}");
+                        let _ = err_tx.send(format!("{error_message}: {error}"));
+                    }
+                }
+                if let Some(settings_data) = pending_settings {
+                    if SETTINGS_SAVE_LOCKED.load(Ordering::SeqCst) {
+                        eprintln!("Skipping queued settings save while initial load error is active");
+                    } else if let Err(error) = save_settings(settings_data) {
+                        eprintln!("Could not save settings: {error}");
+                        let _ = err_tx.send(format!("Could not save settings: {error}"));
+                    }
+                }
+                for done_tx in pending_flushes {
+                    let _ = done_tx.send(());
                 }
             }
         });
@@ -296,32 +456,48 @@ fn App() -> Element {
         });
 
         provide_context(job_tx.clone());
+        if startup_covers_modified && !LIBRARY_SAVE_LOCKED.load(Ordering::SeqCst) {
+            let _ = job_tx.send(SaveJob::Library {
+                data: vns.peek().clone(),
+                error_message: "Could not save updated cover paths".to_string(),
+            });
+        }
+        if !startup_cover_jobs.is_empty() && !LIBRARY_SAVE_LOCKED.load(Ordering::SeqCst) {
+            spawn_cover_cache_jobs(startup_cover_jobs, vns, cache_stats_rev);
+        }
         job_tx
     });
 
     let mut toast_hovered = use_signal(|| false);
     let mut notification_token = use_signal(|| 0u64);
     use_effect(move || {
-        if notification.read().is_some() {
-            let current_token = *notification_token.peek() + 1;
-            notification_token.set(current_token);
-            spawn(async move {
-                let mut elapsed_ms = 0u32;
-                while elapsed_ms < 4000 {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    if *notification_token.peek() != current_token {
-                        return;
-                    }
-                    if !*toast_hovered.peek() {
-                        elapsed_ms += 250;
-                    }
-                }
-                if *notification_token.peek() == current_token {
-                    notification.set(None);
-                    toast_hovered.set(false);
-                }
-            });
+        let current = notification.read().clone();
+        let current_token = *notification_token.peek() + 1;
+        notification_token.set(current_token);
+        let Some(notif) = current else {
+            toast_hovered.set(false);
+            return;
+        };
+        if notif.level == NotificationLevel::Error {
+            toast_hovered.set(false);
+            return;
         }
+        spawn(async move {
+            let mut elapsed_ms = 0u32;
+            while elapsed_ms < 4000 {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if *notification_token.peek() != current_token {
+                    return;
+                }
+                if !*toast_hovered.peek() {
+                    elapsed_ms += 250;
+                }
+            }
+            if *notification_token.peek() == current_token {
+                notification.set(None);
+                toast_hovered.set(false);
+            }
+        });
     });
 
     use_hook(|| {
@@ -334,7 +510,7 @@ fn App() -> Element {
                     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') {
                         e.preventDefault();
                         const search = document.getElementById('library-search-input');
-                        if (search) {
+                        if (search && !search.closest('[inert]')) {
                             search.focus();
                             search.select();
                         } else {
@@ -360,13 +536,18 @@ fn App() -> Element {
     let running_vn_ids = use_signal(HashSet::<u64>::new);
     let save_tx_for_sessions = save_tx.clone();
     let session_tx = use_hook(|| {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, Option<PlaySession>)>();
+        let (tx, mut rx) =
+            tokio::sync::mpsc::unbounded_channel::<(u64, u64, Option<PlaySession>)>();
         let mut vns_signal = vns;
         let mut running_signal = running_vn_ids;
+        let gen_signal = library_generation;
         let save_tx = save_tx_for_sessions;
         spawn(async move {
-            while let Some((vn_id, maybe_session)) = rx.recv().await {
+            while let Some((launch_gen, vn_id, maybe_session)) = rx.recv().await {
                 running_signal.write().remove(&vn_id);
+                if launch_gen != *gen_signal.peek() {
+                    continue;
+                }
                 let Some(session) = maybe_session else {
                     continue;
                 };
@@ -403,40 +584,71 @@ fn App() -> Element {
     let mut current_view = use_signal(|| AppView::Library);
     let selected_view = current_view.read().clone();
 
-    let search_text = search_query.read().to_lowercase();
+    let library_summary = use_memo(move || {
+        let vns_guard = vns.read();
+        let total = vns_guard.len();
+        let favs = vns_guard.iter().filter(|vn| vn.is_favourite).count();
+        let statuses: Vec<(NovelStatus, usize)> = NovelStatus::all()
+            .iter()
+            .map(|status| {
+                let count = vns_guard
+                    .iter()
+                    .filter(|vn| vn.status == Some(*status))
+                    .count();
+                (*status, count)
+            })
+            .collect();
+        let mut tags: Vec<String> = vns_guard
+            .iter()
+            .flat_map(|vn| vn.tags.iter().cloned())
+            .collect();
+        tags.sort_by_key(|tag| tag.to_lowercase());
+        tags.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        (total, favs, statuses, tags)
+    });
 
-    let vns_guard = vns.read();
-    let total_vns_count = vns_guard.len();
-    let fav_vns_count = vns_guard.iter().filter(|vn| vn.is_favourite).count();
-    let status_counts: Vec<(NovelStatus, usize)> = NovelStatus::all()
-        .iter()
-        .map(|status| {
-            let count = vns_guard.iter().filter(|vn| vn.status == Some(*status)).count();
-            (*status, count)
-        })
-        .collect();
+    let filtered_cards = use_memo(move || {
+        let search_text = debounced_search_query.read().to_lowercase();
+        let current_shelf = active_shelf.read().clone();
+        let selected_tag = selected_tag_filter.read().clone();
+        let sort_mode = library_sort_mode.read().clone();
+        let is_desc = *sort_descending.read();
+        let custom_order = settings.read().custom_order.clone();
 
-    let mut available_tags: Vec<String> = vns_guard.iter().flat_map(|vn| vn.tags.clone()).collect();
-    available_tags.sort_by_key(|tag| tag.to_lowercase());
-    available_tags.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let vns_guard = vns.read();
+        let mut matched: Vec<&VisualNovel> = vns_guard
+            .iter()
+            .filter(|vn| matches_library_filters(vn, &search_text, &current_shelf, selected_tag.as_deref()))
+            .collect();
+        sort_vns_slice(&mut matched, &sort_mode, is_desc, &custom_order);
+        matched
+            .into_iter()
+            .map(|vn| LibraryCardItem {
+                id: vn.id,
+                title: vn.title.clone(),
+                cover_url: vn.cover_url.clone(),
+                cover_path: vn.cover_path.clone(),
+                is_favourite: vn.is_favourite,
+                rating: vn.rating,
+                effective_nsfw: vn.effective_nsfw(),
+                is_completed: vn.status == Some(NovelStatus::Completed),
+                has_folder: vn
+                    .game_folder
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || vn
+                        .executable_path
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || (vn.launch_mode == LaunchMode::Steam && vn.steam_app_id.is_some()),
+            })
+            .collect::<Vec<_>>()
+    });
 
-    let mut filtered_vns: Vec<VisualNovel> = vns_guard
-        .iter()
-        .filter(|vn| matches_library_filters(vn, &search_text, &current_shelf, selected_tag.as_deref()))
-        .cloned()
-        .collect();
-    drop(vns_guard);
-
-    let current_custom_order = settings.read().custom_order.clone();
-    sort_vns_slice(
-        &mut filtered_vns,
-        &selected_sort_mode,
-        is_sort_descending,
-        &current_custom_order,
-    );
-
-    let visible_vn_ids: Vec<u64> = filtered_vns.iter().map(|vn| vn.id).collect();
-    let is_filtered_empty = filtered_vns.is_empty();
+    let (total_vns_count, fav_vns_count, status_counts, available_tags) =
+        library_summary.read().clone();
+    let cards = filtered_cards.read().clone();
+    let is_filtered_empty = cards.is_empty();
     let is_add_open = *show_add_form.read();
     let shelf_heading = shelf_title(&current_shelf).to_string();
 
@@ -469,11 +681,11 @@ fn App() -> Element {
     });
 
     let session_tx_for_detail = session_tx.clone();
-    let session_tx_for_grid = session_tx.clone();
-    let _ = &session_tx;
+    let session_tx_for_grid = session_tx;
 
     rsx! {
         document::Link { rel: "stylesheet", href: MAIN_CSS }
+        DisplayFontStyle {}
         BackgroundStyle {
             custom_path: settings.read().custom_background_path.clone(),
         }
@@ -489,21 +701,14 @@ fn App() -> Element {
                 if *show_add_form.read() || *current_view.read() != AppView::Library {
                     return;
                 }
-                if let Some(kind) = classify_dropped_paths(&extract_dropped_paths(&evt)) {
-                    let payload = match kind {
-                        DroppedFileKind::Executable(exe) => PendingAddPayload {
-                            executable_path: Some(exe),
-                            ..Default::default()
-                        },
-                        DroppedFileKind::Image(img) => PendingAddPayload {
-                            cover_path: Some(img),
-                            ..Default::default()
-                        },
-                        DroppedFileKind::Folder(folder) => PendingAddPayload {
-                            folder_path: Some(folder),
-                            ..Default::default()
-                        },
+                let batch = collect_dropped_batch(&extract_dropped_paths(&evt));
+                if !batch.is_empty() {
+                    let payload = PendingAddPayload {
+                        executable_paths: batch.executables,
+                        folder_paths: batch.folders,
+                        cover_path: batch.images.into_iter().next(),
                     };
+                    add_initial_tab.set(AddTab::Single);
                     pending_add_drop.set(Some(payload));
                     show_add_form.set(true);
                 }
@@ -529,7 +734,11 @@ fn App() -> Element {
                 } else if evt.key() == Key::Escape && *show_add_form.read() {
                     show_add_form.set(false);
                     pending_add_drop.set(None);
-                    if let Some(node) = add_button_node.read().clone() {
+                    let focus_target = add_button_node
+                        .read()
+                        .clone()
+                        .or_else(|| empty_add_button_node.read().clone());
+                    if let Some(node) = focus_target {
                         spawn(async move {
                             let _ = node.set_focus(true).await;
                         });
@@ -558,11 +767,8 @@ fn App() -> Element {
                 direction: ResizeDirection::NorthWest,
             }
 
-            div { class: "ambient-overlay" }
-
             div {
                 class: "win-titlebar",
-                inert: if is_add_open { Some("") } else { None::<&str> },
 
                 div {
                     class: "win-drag-region",
@@ -749,7 +955,20 @@ fn App() -> Element {
                                             }
                                         },
                                         oninput: move |event| {
-                                            search_query.set(event.value());
+                                            let val = event.value();
+                                            search_query.set(val.clone());
+                                            let token = *search_debounce_token.peek() + 1;
+                                            search_debounce_token.set(token);
+                                            if val.trim().is_empty() || total_vns_count <= 150 {
+                                                debounced_search_query.set(val);
+                                            } else {
+                                                spawn(async move {
+                                                    tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+                                                    if *search_debounce_token.peek() == token {
+                                                        debounced_search_query.set(val);
+                                                    }
+                                                });
+                                            }
                                         },
                                     }
                                 }
@@ -775,6 +994,7 @@ fn App() -> Element {
                                                 settings.write().library_sort_mode = sort_mode;
                                                 settings.write().library_sort_descending = default_desc;
                                                 save_settings_or_log(&settings);
+                                                reset_library_scroll();
                                             },
                                         }
 
@@ -783,7 +1003,7 @@ fn App() -> Element {
                                             r#type: "button",
                                             disabled: selected_sort_mode == LibrarySortMode::Custom,
                                             title: if selected_sort_mode == LibrarySortMode::Custom {
-                                                "Custom order uses manual arrangement"
+                                                "Drag cards to reorder"
                                             } else if is_sort_descending {
                                                 "Sort descending"
                                             } else {
@@ -801,6 +1021,7 @@ fn App() -> Element {
                                                 sort_descending.set(new_dir);
                                                 settings.write().library_sort_descending = new_dir;
                                                 save_settings_or_log(&settings);
+                                                reset_library_scroll();
                                             },
                                             SortArrowIcon { descending: is_sort_descending, size: 15 }
                                         }
@@ -823,6 +1044,7 @@ fn App() -> Element {
                                                         } else {
                                                             selected_tag_filter.set(Some(val));
                                                         }
+                                                        reset_library_scroll();
                                                     },
                                                 }
                                             }
@@ -839,6 +1061,7 @@ fn App() -> Element {
                                             add_button_node.set(Some(evt.data()));
                                         },
                                         onclick: move |_| {
+                                            add_initial_tab.set(AddTab::Single);
                                             pending_add_drop.set(None);
                                             let next_value = !*show_add_form.read();
                                             show_add_form.set(next_value);
@@ -856,7 +1079,7 @@ fn App() -> Element {
                                 if total_vns_count > 0 {
                                     {
                                         let count_label = views::library::format_library_count(
-                                            filtered_vns.len(),
+                                            cards.len(),
                                             total_vns_count,
                                         );
                                         rsx! {
@@ -870,7 +1093,10 @@ fn App() -> Element {
                                                             r#type: "button",
                                                             title: "Clear active tag filter",
                                                             aria_label: "Clear tag filter {tag}",
-                                                            onclick: move |_| selected_tag_filter.set(None),
+                                                            onclick: move |_| {
+                                                                selected_tag_filter.set(None);
+                                                                reset_library_scroll();
+                                                            },
                                                             span { "{tag}" }
                                                             CloseIcon { size: 11 }
                                                         }
@@ -882,8 +1108,10 @@ fn App() -> Element {
                                 }
 
                                 LibraryView {
-                                    vns: filtered_vns,
+                                    cards: cards.clone(),
                                     total_vns_count,
+                                    has_active_filter: !debounced_search_query.read().trim().is_empty()
+                                        || selected_tag.is_some(),
                                     selected_vn_id: selected_vn_id_value,
                                     running_vn_ids: running_vn_ids.read().clone(),
                                     blur_nsfw: settings.read().blur_nsfw,
@@ -893,12 +1121,16 @@ fn App() -> Element {
                                     },
 
                                     on_reorder: move |(dragged_id, before_id): (u64, Option<u64>)| {
-                                        let mut all_sorted = vns.read().clone();
                                         let cur_mode = library_sort_mode.read().clone();
                                         let cur_desc = *sort_descending.read();
                                         let cur_custom = settings.read().custom_order.clone();
+                                        let vns_guard = vns.read();
+                                        let mut all_sorted: Vec<&VisualNovel> = vns_guard.iter().collect();
                                         sort_vns_slice(&mut all_sorted, &cur_mode, cur_desc, &cur_custom);
                                         let all_ordered_ids: Vec<u64> = all_sorted.iter().map(|vn| vn.id).collect();
+                                        drop(vns_guard);
+                                        let visible_vn_ids: Vec<u64> =
+                                            filtered_cards.read().iter().map(|card| card.id).collect();
                                         let new_order = reorder_custom_ids(
                                             &all_ordered_ids,
                                             &visible_vn_ids,
@@ -916,6 +1148,7 @@ fn App() -> Element {
                                     on_launch: move |id| {
                                         launch_vn_by_id(
                                             id,
+                                            *library_generation.peek(),
                                             vns,
                                             settings,
                                             running_vn_ids,
@@ -961,12 +1194,21 @@ fn App() -> Element {
                                         open_vn_folder_by_id(id, vns, notification);
                                     },
 
-                                    on_open_add_form: move |_| {
+                                    on_open_add_tab: move |tab| {
+                                        pending_add_drop.set(None);
+                                        add_initial_tab.set(tab);
                                         show_add_form.set(true);
                                     },
 
+                                    on_empty_button_mounted: move |node| {
+                                        empty_add_button_node.set(Some(node));
+                                    },
+
                                     on_reset_filters: move |_| {
+                                        let next_tok = *search_debounce_token.peek() + 1;
+                                        search_debounce_token.set(next_tok);
                                         search_query.set(String::new());
+                                        debounced_search_query.set(String::new());
                                         selected_tag_filter.set(None);
                                         apply_shelf_selection(
                                             LibraryFilterMode::All,
@@ -1011,6 +1253,7 @@ fn App() -> Element {
                                             } else {
                                                 selected_tag_filter.set(Some(tag));
                                             }
+                                            reset_library_scroll();
                                         },
                                         on_open_folder: move |id| {
                                             open_vn_folder_by_id(id, vns, notification);
@@ -1073,7 +1316,7 @@ fn App() -> Element {
                                                     .set(
                                                         Some(AppNotification {
                                                             level: NotificationLevel::Error,
-                                                            message: "The executable has been selected through Flatpak's temporary document portal. Move the game into a normal folder such as ~/Games, then type or select the real path."
+                                                            message: "Flatpak returned a temporary portal path. Move the game to a regular folder like ~/Games and pick it again."
                                                                 .to_string(),
                                                         }),
                                                     );
@@ -1097,6 +1340,7 @@ fn App() -> Element {
                                         on_launch: move |id| {
                                             launch_vn_by_id(
                                                 id,
+                                                *library_generation.peek(),
                                                 vns,
                                                 settings,
                                                 running_vn_ids,
@@ -1117,7 +1361,7 @@ fn App() -> Element {
                                                     .set(
                                                         Some(AppNotification {
                                                             level: NotificationLevel::Error,
-                                                            message: "Could not run exe: VN was not found.".to_string(),
+                                                            message: "Could not run tool: novel not found".to_string(),
                                                         }),
                                                     );
 
@@ -1128,7 +1372,7 @@ fn App() -> Element {
                                                     .set(
                                                         Some(AppNotification {
                                                             level: NotificationLevel::Error,
-                                                            message: "Could not run tool: UMU Launcher was not found. Install umu-launcher to run tools with Proton."
+                                                            message: "Could not run tool: UMU Launcher not found. Install umu-launcher to run tools with Proton."
                                                                 .to_string(),
                                                         }),
                                                     );
@@ -1174,7 +1418,7 @@ fn App() -> Element {
                                                         None => {
                                                             notification.set(Some(AppNotification {
                                                                 level: NotificationLevel::Error,
-                                                                message: "Could not run tool: Steam App ID is not configured.".to_string(),
+                                                                message: "Could not run tool: Steam App ID not configured".to_string(),
                                                             }));
                                                             return;
                                                         }
@@ -1196,7 +1440,7 @@ fn App() -> Element {
                                                     wine_locale: vn.wine_locale,
                                                     proton_path: vn.proton_path,
                                                     umu_game_id: vn.umu_game_id,
-                                                    launch_arguments: vn.launch_arguments,
+                                                    launch_arguments: String::new(),
                                                     launch_environment,
                                                     launch_log_path,
                                                     run_with_locale_emulator: vn.run_with_locale_emulator,
@@ -1211,7 +1455,7 @@ fn App() -> Element {
                                                 Ok(ToolLaunch::Queued) => {
                                                     notification.set(Some(AppNotification {
                                                         level: NotificationLevel::Info,
-                                                        message: format!("Queued tool inside {}'s Steam environment.", vn.title),
+                                                        message: format!("Queued tool inside {}'s Steam environment", vn.title),
                                                     }));
                                                 }
                                                 Ok(ToolLaunch::Process(mut child)) => {
@@ -1224,7 +1468,7 @@ fn App() -> Element {
                                                         );
                                                     thread::spawn(move || {
                                                         if let Err(error) = child.wait() {
-                                                            println!("Could not wait for tool process: {error}");
+                                                            eprintln!("Could not wait for tool process: {error}");
                                                         }
                                                     });
                                                 }
@@ -1317,6 +1561,7 @@ fn App() -> Element {
 
                                         on_delete: move |id| {
                                             let deleted_cover = vns.read().iter().find(|vn| vn.id == id).and_then(|vn| vn.cover_path.clone());
+                                            vns.write().retain(|vn| vn.id != id);
                                             if let Some(ref path_str) = deleted_cover {
                                                 invalidate_cover_cache(path_str);
                                                 if let Ok(cache_dir) = covers::cover_cache_dir()
@@ -1326,10 +1571,23 @@ fn App() -> Element {
                                                     )
                                                     && file_canon.starts_with(&cache_canon)
                                                 {
-                                                    let _ = std::fs::remove_file(&file_canon);
+                                                    let still_referenced = vns.read().iter().any(|vn| {
+                                                        vn.cover_path.as_deref().and_then(|p| {
+                                                            std::path::Path::new(p).canonicalize().ok()
+                                                        }) == Some(file_canon.clone())
+                                                    }) || settings
+                                                        .read()
+                                                        .custom_background_path
+                                                        .as_deref()
+                                                        .and_then(|p| {
+                                                            std::path::Path::new(p).canonicalize().ok()
+                                                        })
+                                                        == Some(file_canon.clone());
+                                                    if !still_referenced {
+                                                        let _ = std::fs::remove_file(&file_canon);
+                                                    }
                                                 }
                                             }
-                                            vns.write().retain(|vn| vn.id != id);
                                             if settings.read().custom_order.contains(&id) {
                                                 settings.write().custom_order.retain(|&item_id| item_id != id);
                                                 save_settings_or_log(&settings);
@@ -1436,13 +1694,15 @@ fn App() -> Element {
                                                     .set(
                                                         Some(AppNotification {
                                                             level: NotificationLevel::Error,
-                                                            message: "The cover image has been selected through Flatpak's temporary document portal. Grant Yakata access to the folder, then reselect the real path."
+                                                            message: "Flatpak returned a temporary portal path for this image. Grant Yakata access to the folder and pick it again."
                                                                 .to_string(),
                                                         }),
                                                     );
                                                 return;
                                             }
-                                            invalidate_cover_cache(&trimmed_cover_path);
+                                            if !trimmed_cover_path.is_empty() {
+                                                invalidate_cover_cache(&trimmed_cover_path);
+                                            }
                                             update_vn_and_save(
                                                 &mut vns,
                                                 id,
@@ -1450,7 +1710,11 @@ fn App() -> Element {
                                                     if let Some(old_path) = vn.cover_path.as_deref() {
                                                         invalidate_cover_cache(old_path);
                                                     }
-                                                    vn.cover_path = Some(trimmed_cover_path);
+                                                    vn.cover_path = if trimmed_cover_path.is_empty() {
+                                                        None
+                                                    } else {
+                                                        Some(trimmed_cover_path)
+                                                    };
                                                 },
                                                 "Could not save cover image".to_string(),
                                             );
@@ -1470,7 +1734,7 @@ fn App() -> Element {
                                                     .set(
                                                         Some(AppNotification {
                                                             level: NotificationLevel::Error,
-                                                            message: "Could not refresh cover: VN not found".to_string(),
+                                                            message: "Could not refresh cover: novel not found".to_string(),
                                                         }),
                                                     );
                                                 return;
@@ -1492,7 +1756,7 @@ fn App() -> Element {
                                             let mut notification_for_cover = notification;
                                             let mut cache_stats_rev_for_refresh = cache_stats_rev;
                                             spawn(async move {
-                                                match cache_cover_image(id, cover_url).await {
+                                                match cache_cover_image(cover_url, true).await {
                                                     Ok(cover_path) => {
                                                         invalidate_cover_cache(&cover_path);
                                                         if let Some(old_path) = old_cover_path.as_deref()
@@ -1641,17 +1905,24 @@ fn App() -> Element {
                     } else {
                         SettingsView {
                             discord_rich_presence_enabled: settings.read().discord_rich_presence_enabled,
+                            discord_app_name: settings.read().discord_app_name.clone(),
                             discord_status_text: settings.read().discord_status_text.clone(),
                             discord_show_active_route: settings.read().discord_show_active_route,
                             discord_custom_cover_url: settings.read().discord_custom_cover_url.clone(),
                             data_dir_text,
                             custom_background_path: settings.read().custom_background_path.clone(),
-                            leproc_path: settings.read().leproc_path.clone().or_else(launcher::detect_leproc_path),
+                            leproc_path: settings.read().leproc_path.clone(),
+                            detected_leproc_path: detected_leproc_path.clone(),
                             blur_nsfw: settings.read().blur_nsfw,
                             cover_cache_stats: *cached_cover_stats.read(),
 
                             on_discord_rich_presence_change: move |enabled| {
                                 settings.write().discord_rich_presence_enabled = enabled;
+                                save_settings_or_log(&settings);
+                            },
+
+                            on_discord_app_name_change: move |app_name| {
+                                settings.write().discord_app_name = app_name;
                                 save_settings_or_log(&settings);
                             },
 
@@ -1697,11 +1968,19 @@ fn App() -> Element {
                                 match yakata_data_dir() {
                                     Ok(path) => {
                                         if let Err(error) = open_folder(&path) {
-                                            println!("Could not open data folder: {error}");
+                                            eprintln!("Could not open data folder: {error}");
+                                            notification.set(Some(AppNotification {
+                                                level: NotificationLevel::Error,
+                                                message: format!("Could not open data folder: {error}"),
+                                            }));
                                         }
                                     }
                                     Err(error) => {
-                                        println!("Could not find data folder: {error}");
+                                        eprintln!("Could not find data folder: {error}");
+                                        notification.set(Some(AppNotification {
+                                            level: NotificationLevel::Error,
+                                            message: format!("Could not find data folder: {error}"),
+                                        }));
                                     }
                                 }
                             },
@@ -1710,7 +1989,7 @@ fn App() -> Element {
                                 match launch_logs_dir() {
                                     Ok(path) => {
                                         if let Err(error) = open_folder(&path) {
-                                            println!("Could not open logs folder: {error}");
+                                            eprintln!("Could not open logs folder: {error}");
                                             notification
                                                 .set(
                                                     Some(AppNotification {
@@ -1721,7 +2000,7 @@ fn App() -> Element {
                                         }
                                     }
                                     Err(error) => {
-                                        println!("Could not find logs folder: {error}");
+                                        eprintln!("Could not find logs folder: {error}");
                                         notification
                                             .set(
                                                 Some(AppNotification {
@@ -1761,6 +2040,14 @@ fn App() -> Element {
                             },
 
                             on_import_library: move |_| {
+                                if !running_vn_ids.read().is_empty() {
+                                    notification.set(Some(AppNotification {
+                                        level: NotificationLevel::Warning,
+                                        message: "Close running visual novels before importing a backup"
+                                            .to_string(),
+                                    }));
+                                    return;
+                                }
                                 crate::views::spawn_file_dialog(
                                     || {
                                         rfd::AsyncFileDialog::new()
@@ -1770,15 +2057,45 @@ fn App() -> Element {
                                     move |path| {
                                         flush_save_jobs();
                                         match storage::import_library_backup(&path) {
-                                            Ok(imported) => {
+                                            Ok(mut imported) => {
                                                 LIBRARY_SAVE_LOCKED.store(false, Ordering::SeqCst);
+                                                let next_gen = *library_generation.peek() + 1;
+                                                library_generation.set(next_gen);
+                                                let (repair_jobs, covers_modified) =
+                                                    repair_missing_cached_covers(&mut imported);
                                                 for vn in &imported {
                                                     if let Some(ref cp) = vn.cover_path {
                                                         invalidate_cover_cache(cp);
                                                     }
                                                 }
+                                                let imported_ids: HashSet<u64> =
+                                                    imported.iter().map(|vn| vn.id).collect();
                                                 *vns.write() = imported;
+                                                if covers_modified || !repair_jobs.is_empty() {
+                                                    save_vns_or_log(
+                                                        &vns,
+                                                        "Could not update imported cover paths"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                if !repair_jobs.is_empty() {
+                                                    spawn_cover_cache_jobs(
+                                                        repair_jobs,
+                                                        vns,
+                                                        cache_stats_rev,
+                                                    );
+                                                }
+                                                let prev_order_len = settings.read().custom_order.len();
+                                                settings
+                                                    .write()
+                                                    .custom_order
+                                                    .retain(|id| imported_ids.contains(id));
+                                                if settings.read().custom_order.len() != prev_order_len {
+                                                    save_settings_or_log(&settings);
+                                                }
+                                                selected_tag_filter.set(None);
                                                 selected_vn_id.set(None);
+                                                reset_library_scroll();
                                                 let next_rev = *cache_stats_rev.peek() + 1;
                                                 cache_stats_rev.set(next_rev);
                                                 notification.set(Some(AppNotification {
@@ -1849,7 +2166,11 @@ fn App() -> Element {
                     onmousedown: move |_| {
                         show_add_form.set(false);
                         pending_add_drop.set(None);
-                        if let Some(node) = add_button_node.read().clone() {
+                        let focus_target = add_button_node
+                            .read()
+                            .clone()
+                            .or_else(|| empty_add_button_node.read().clone());
+                        if let Some(node) = focus_target {
                             spawn(async move {
                                 let _ = node.set_focus(true).await;
                             });
@@ -1865,121 +2186,148 @@ fn App() -> Element {
                             blur_nsfw: settings.read().blur_nsfw,
                             existing_titles: vns.read().iter().map(|vn| vn.title.clone()).collect(),
                             existing_vndb_ids: vns.read().iter().filter_map(|vn| vn.vndb_id.clone()).collect(),
+                            existing_executables: vns.read().iter().filter_map(|vn| vn.executable_path.clone()).collect(),
+                            initial_tab: *add_initial_tab.read(),
                             initial_drop: pending_add_drop.read().clone(),
                             on_close: move |_| {
                                 show_add_form.set(false);
                                 pending_add_drop.set(None);
-                                if let Some(node) = add_button_node.read().clone() {
+                                let focus_target = add_button_node
+                                    .read()
+                                    .clone()
+                                    .or_else(|| empty_add_button_node.read().clone());
+                                if let Some(node) = focus_target {
                                     spawn(async move {
                                         let _ = node.set_focus(true).await;
                                     });
                                 }
                             },
-                            on_add: move |new_vn: NewVN| {
-                                let is_duplicate_title = vns
-                                    .read()
-                                    .iter()
-                                    .any(|vn| vn.title.trim().eq_ignore_ascii_case(new_vn.title.trim()));
-                                let is_duplicate_id = new_vn.vndb_id.as_ref().is_some_and(|id| {
-                                    vns.read().iter().any(|vn| vn.vndb_id.as_deref() == Some(id.as_str()))
-                                });
-                                if is_duplicate_title || is_duplicate_id {
-                                    notification.set(Some(AppNotification {
-                                        level: NotificationLevel::Warning,
-                                        message: format!("\"{}\" is already in your library", new_vn.title),
-                                    }));
-                                    return;
-                                }
-
-                                let next_id = vns
+                            on_add: move |items: Vec<NewVN>| {
+                                let total_requested = items.len();
+                                let mut next_id = vns
                                     .read()
                                     .iter()
                                     .map(|vn| vn.id)
                                     .max()
                                     .unwrap_or(0)
-                                    + 1;
+                                    .checked_add(1)
+                                    .unwrap_or(1);
 
-                                let cover_url = new_vn.cover_url.clone();
+                                let mut added_entries: Vec<VisualNovel> = Vec::new();
+                                let mut added_ids: Vec<u64> = Vec::new();
+                                let mut cover_jobs: Vec<(u64, String)> = Vec::new();
+                                let mut skipped = 0usize;
 
-                                let new_vn = VisualNovel {
-                                    id: next_id,
-                                    title: new_vn.title,
-                                    cover_url: new_vn.cover_url,
-                                    description: new_vn.description,
-                                    is_favourite: false,
-                                    tags: new_vn.tags,
-                                    cover_path: new_vn.cover_path,
-                                    executable_path: new_vn.executable_path,
-                                    launch_mode: new_vn.launch_mode,
-                                    steam_app_id: new_vn.steam_app_id,
-                                    wine_binary: None,
-                                    wine_prefix: None,
-                                    wine_locale: None,
-                                    launch_arguments: String::new(),
-                                    launch_environment: String::new(),
-                                    proton_path: None,
-                                    umu_game_id: default_umu_game_id(),
-                                    notes: String::new(),
-                                    routes: Vec::new(),
-                                    active_route: None,
-                                    play_sessions: Vec::new(),
-                                    status: new_vn.status,
-                                    rating: new_vn.rating,
-                                    vndb_id: new_vn.vndb_id,
-                                    released: new_vn.released,
-                                    developer: new_vn.developer,
-                                    vndb_length_minutes: new_vn.vndb_length_minutes,
-                                    game_folder: None,
-                                    run_with_locale_emulator: new_vn.run_with_locale_emulator,
-                                    is_nsfw: new_vn.is_nsfw,
-                                };
+                                {
+                                    let existing = vns.read();
+                                    for item in items {
+                                        let dup_existing = existing.iter().any(|vn| {
+                                            vn.title.trim().eq_ignore_ascii_case(item.title.trim())
+                                                || item.vndb_id.as_ref().is_some_and(|id| {
+                                                    vn.vndb_id
+                                                        .as_deref()
+                                                        .is_some_and(|cur| cur.eq_ignore_ascii_case(id))
+                                                })
+                                        });
+                                        let dup_batch = added_entries.iter().any(|vn| {
+                                            vn.title.trim().eq_ignore_ascii_case(item.title.trim())
+                                                || item.vndb_id.as_ref().is_some_and(|id| {
+                                                    vn.vndb_id
+                                                        .as_deref()
+                                                        .is_some_and(|cur| cur.eq_ignore_ascii_case(id))
+                                                })
+                                        });
+                                        if dup_existing || dup_batch {
+                                            skipped += 1;
+                                            continue;
+                                        }
 
-                                vns.write().push(new_vn);
+                                        let id = next_id;
+                                        next_id = next_id.saturating_add(1);
+                                        if item.cover_path.is_none()
+                                            && let Some(ref cover_url) = item.cover_url
+                                        {
+                                            cover_jobs.push((id, cover_url.clone()));
+                                        }
+                                        added_ids.push(id);
+                                        added_entries.push(VisualNovel {
+                                            id,
+                                            title: item.title,
+                                            cover_url: item.cover_url,
+                                            description: item.description,
+                                            is_favourite: false,
+                                            tags: item.tags,
+                                            cover_path: item.cover_path,
+                                            executable_path: item.executable_path,
+                                            launch_mode: item.launch_mode,
+                                            steam_app_id: item.steam_app_id,
+                                            wine_binary: None,
+                                            wine_prefix: None,
+                                            wine_locale: None,
+                                            launch_arguments: String::new(),
+                                            launch_environment: String::new(),
+                                            proton_path: None,
+                                            umu_game_id: default_umu_game_id(),
+                                            notes: item.notes,
+                                            routes: Vec::new(),
+                                            active_route: None,
+                                            play_sessions: Vec::new(),
+                                            status: item.status,
+                                            rating: item.rating,
+                                            vndb_id: item.vndb_id,
+                                            released: item.released,
+                                            developer: item.developer,
+                                            vndb_length_minutes: item.vndb_length_minutes,
+                                            game_folder: None,
+                                            run_with_locale_emulator: item.run_with_locale_emulator,
+                                            is_nsfw: item.is_nsfw,
+                                        });
+                                    }
+                                }
+
+                                if added_entries.is_empty() {
+                                    if skipped > 0 {
+                                        notification.set(Some(AppNotification {
+                                            level: NotificationLevel::Warning,
+                                            message: if total_requested == 1 {
+                                                "This visual novel is already in your library".to_string()
+                                            } else {
+                                                "All selected entries are already in your library".to_string()
+                                            },
+                                        }));
+                                    }
+                                    return;
+                                }
+
+                                let added_count = added_entries.len();
+                                vns.write().extend(added_entries);
+
                                 if settings.read().library_sort_mode == LibrarySortMode::Custom
                                     || !settings.read().custom_order.is_empty()
                                 {
-                                    settings.write().custom_order.insert(0, next_id);
+                                    let mut settings_guard = settings.write();
+                                    for (pos, new_id) in added_ids.into_iter().enumerate() {
+                                        settings_guard.custom_order.insert(pos, new_id);
+                                    }
+                                    drop(settings_guard);
                                     save_settings_or_log(&settings);
                                 }
 
-                                if let Some(cover_url) = cover_url {
-                                    let expected_url = cover_url.clone();
-                                    let mut vns_for_cover = vns;
-                                    let mut cache_stats_rev_for_add = cache_stats_rev;
-
-                                    spawn(async move {
-                                        match cache_cover_image(next_id, cover_url).await {
-                                            Ok(cover_path) => {
-                                                invalidate_cover_cache(&cover_path);
-                                                let mut updated = false;
-                                                for vn in vns_for_cover.write().iter_mut() {
-                                                    if vn.id == next_id
-                                                        && vn.cover_url.as_deref() == Some(expected_url.as_str())
-                                                        && vn.cover_path.is_none()
-                                                    {
-                                                        vn.cover_path = Some(cover_path.clone());
-                                                        updated = true;
-                                                        break;
-                                                    }
-                                                }
-                                                if updated {
-                                                    save_vns_or_log(
-                                                        &vns_for_cover,
-                                                        "Could not save cached cover path".to_string(),
-                                                    );
-                                                }
-                                                let next_rev = *cache_stats_rev_for_add.peek() + 1;
-                                                cache_stats_rev_for_add.set(next_rev);
-                                            }
-
-                                            Err(error) => {
-                                                eprintln!("Could not cache cover image: {error}");
-                                            }
-                                        }
-                                    });
-                                }
+                                spawn_cover_cache_jobs(cover_jobs, vns, cache_stats_rev);
 
                                 save_vns_or_log(&vns, "Could not save library".to_string());
+
+                                if total_requested > 1 || skipped > 0 {
+                                    let msg = if skipped > 0 {
+                                        format!("Imported {added_count} ({skipped} skipped)")
+                                    } else {
+                                        format!("Imported {added_count} visual novels")
+                                    };
+                                    notification.set(Some(AppNotification {
+                                        level: NotificationLevel::Info,
+                                        message: msg,
+                                    }));
+                                }
 
                                 show_add_form.set(false);
                                 pending_add_drop.set(None);
@@ -2066,6 +2414,12 @@ fn matches_library_filters(
     matches_search && matches_shelf && matches_tag
 }
 
+fn reset_library_scroll() {
+    let _ = document::eval(
+        "document.querySelector('.library-section')?.scrollTo(0, 0); window.__yakataRefreshGridWindow?.();",
+    );
+}
+
 fn apply_shelf_selection(
     shelf: LibraryFilterMode,
     mut current_view: Signal<AppView>,
@@ -2093,13 +2447,20 @@ fn apply_shelf_selection(
         s.library_filter_mode = shelf;
     }
     save_settings_or_log(&settings);
+    reset_library_scroll();
 }
 
 fn collect_active_cover_paths(vns: &[VisualNovel], custom_bg: Option<&str>) -> Vec<String> {
-    let mut paths: Vec<String> = vns
-        .iter()
-        .filter_map(|vn| vn.cover_path.clone())
-        .collect();
+    let mut paths: Vec<String> = Vec::with_capacity(vns.len() + 1);
+    for vn in vns {
+        if let Some(ref cp) = vn.cover_path {
+            paths.push(cp.clone());
+        } else if let Some(ref url) = vn.cover_url
+            && let Some(cached) = find_cached_cover_for_url(url)
+        {
+            paths.push(cached.to_string_lossy().to_string());
+        }
+    }
     if let Some(bg) = custom_bg {
         paths.push(bg.to_string());
     }
@@ -2129,11 +2490,12 @@ fn open_vn_folder_by_id(
 
 fn launch_vn_by_id(
     id: u64,
+    launch_generation: u64,
     vns: Signal<Vec<VisualNovel>>,
     settings: Signal<AppSettings>,
     mut running_vn_ids: Signal<HashSet<u64>>,
     mut notification: Signal<Option<AppNotification>>,
-    session_tx: &tokio::sync::mpsc::UnboundedSender<(u64, Option<PlaySession>)>,
+    session_tx: &tokio::sync::mpsc::UnboundedSender<(u64, u64, Option<PlaySession>)>,
 ) {
     if running_vn_ids.read().contains(&id) {
         return;
@@ -2143,7 +2505,7 @@ fn launch_vn_by_id(
     let Some(vn) = vn else {
         notification.set(Some(AppNotification {
             level: NotificationLevel::Error,
-            message: format!("VN {id} not found"),
+            message: "Novel not found".to_string(),
         }));
         return;
     };
@@ -2169,7 +2531,7 @@ fn launch_vn_by_id(
     if vn.launch_mode == LaunchMode::Proton && !umu_launcher_is_available() {
         notification.set(Some(AppNotification {
             level: NotificationLevel::Error,
-            message: "Could not launch VN: UMU Launcher was not found. Install umu-launcher to run games with Proton.".to_string(),
+            message: "Could not launch: UMU Launcher not found. Install umu-launcher to run games with Proton.".to_string(),
         }));
         return;
     }
@@ -2190,7 +2552,7 @@ fn launch_vn_by_id(
         Err(error) => {
             notification.set(Some(AppNotification {
                 level: NotificationLevel::Error,
-                message: format!("Could not launch VN: {error}"),
+                message: format!("Could not launch: {error}"),
             }));
             return;
         }
@@ -2242,6 +2604,7 @@ fn launch_vn_by_id(
                 };
                 let wait_result = game_process::wait_for_game_exit(child, game_folder, is_steam);
                 if let Some(log_path) = launch_log_path
+                    && log_path.is_file()
                     && let Err(error) = update_latest_launch_log(&log_path)
                 {
                     eprintln!("Could not update latest launch log: {error}");
@@ -2249,7 +2612,7 @@ fn launch_vn_by_id(
                 let recorded_session = match wait_result {
                     Ok(duration_seconds) => {
                         if duration_seconds >= 10 {
-                            println!(
+                            eprintln!(
                                 "VN {vn_id} closed after {duration_seconds} seconds.",
                             );
                             Some(PlaySession {
@@ -2259,7 +2622,7 @@ fn launch_vn_by_id(
                                 notes: None,
                             })
                         } else {
-                            println!(
+                            eprintln!(
                                 "VN {vn_id} session lasted {duration_seconds}s (<10s), skipping save.",
                             );
                             None
@@ -2270,7 +2633,7 @@ fn launch_vn_by_id(
                         None
                     }
                 };
-                let _ = thread_session_tx.send((vn_id, recorded_session));
+                let _ = thread_session_tx.send((launch_generation, vn_id, recorded_session));
                 if let Some(presence) = discord_presence
                     && let Err(error) = presence.clear()
                 {
@@ -2281,7 +2644,7 @@ fn launch_vn_by_id(
         Err(error) => {
             notification.set(Some(AppNotification {
                 level: NotificationLevel::Error,
-                message: format!("Could not launch VN: {error}"),
+                message: format!("Could not launch: {error}"),
             }));
         }
     }
@@ -2308,7 +2671,9 @@ fn save_vns_or_log(vns: &Signal<Vec<VisualNovel>>, error_message: String) {
         eprintln!("Skipping library save while initial load error is active");
         return;
     }
-    if let Some(tx) = try_consume_context::<std::sync::mpsc::Sender<SaveJob>>() {
+    if let Some(tx) = try_consume_context::<std::sync::mpsc::Sender<SaveJob>>()
+        .or_else(|| SAVE_JOB_TX.get().cloned())
+    {
         let _ = tx.send(SaveJob::Library {
             data: vns.read().clone(),
             error_message,
@@ -2323,7 +2688,9 @@ fn save_settings_or_log(settings: &Signal<AppSettings>) {
         eprintln!("Skipping settings save while initial load error is active");
         return;
     }
-    if let Some(tx) = try_consume_context::<std::sync::mpsc::Sender<SaveJob>>() {
+    if let Some(tx) = try_consume_context::<std::sync::mpsc::Sender<SaveJob>>()
+        .or_else(|| SAVE_JOB_TX.get().cloned())
+    {
         let _ = tx.send(SaveJob::Settings(settings.read().clone()));
     } else if let Err(error) = save_settings(settings.read().clone()) {
         eprintln!("Could not save settings: {error}");
@@ -2333,9 +2700,10 @@ fn save_settings_or_log(settings: &Signal<AppSettings>) {
 fn latest_played_at(vn: &VisualNovel) -> String {
     vn.play_sessions
         .iter()
-        .map(|session| session.started_at.clone())
+        .map(|session| session.started_at.as_str())
         .max()
         .unwrap_or_default()
+        .to_string()
 }
 
 fn total_playtime_seconds(vn: &VisualNovel) -> u64 {
@@ -2345,8 +2713,117 @@ fn total_playtime_seconds(vn: &VisualNovel) -> u64 {
         .sum()
 }
 
-fn sort_vns_slice(
-    vns: &mut [VisualNovel],
+fn repair_missing_cached_covers(vns: &mut [VisualNovel]) -> (Vec<(u64, String)>, bool) {
+    let mut jobs = Vec::new();
+    let mut modified = false;
+    for vn in vns.iter_mut() {
+        if vn
+            .cover_path
+            .as_deref()
+            .is_some_and(|path| !std::path::Path::new(path).is_file())
+        {
+            vn.cover_path = None;
+            modified = true;
+        }
+        if vn.cover_path.is_none()
+            && let Some(ref url) = vn.cover_url
+            && !url.trim().is_empty()
+        {
+            if let Some(existing) = find_cached_cover_for_url(url) {
+                vn.cover_path = Some(existing.to_string_lossy().to_string());
+                modified = true;
+            } else {
+                jobs.push((vn.id, url.clone()));
+            }
+        }
+    }
+    (jobs, modified)
+}
+
+fn spawn_cover_cache_jobs(
+    cover_jobs: Vec<(u64, String)>,
+    mut vns_for_cover: Signal<Vec<VisualNovel>>,
+    mut cache_stats_rev: Signal<u64>,
+) {
+    if cover_jobs.is_empty() {
+        return;
+    }
+    let job_count = cover_jobs.len();
+    let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(cover_jobs)));
+    let (done_tx, mut done_rx) =
+        tokio::sync::mpsc::unbounded_channel::<Option<(u64, String, String)>>();
+    let worker_count = job_count.clamp(1, 6);
+    for _ in 0..worker_count {
+        let queue = Arc::clone(&queue);
+        let tx = done_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                let next = { queue.lock().await.pop_front() };
+                let Some((target_id, expected_url)) = next else {
+                    break;
+                };
+                match cache_cover_image(expected_url.clone(), false).await {
+                    Ok(cover_path) => {
+                        invalidate_cover_cache(&cover_path);
+                        let _ = tx.send(Some((target_id, expected_url, cover_path)));
+                    }
+                    Err(error) => {
+                        eprintln!("Could not cache cover image: {error}");
+                        let _ = tx.send(None);
+                    }
+                }
+            }
+        });
+    }
+    drop(done_tx);
+    spawn(async move {
+        let mut pending_updates = Vec::new();
+        while let Some(item) = done_rx.recv().await {
+            if let Some(update) = item {
+                pending_updates.push(update);
+            }
+            if pending_updates.len() >= 15 {
+                let batch = std::mem::take(&mut pending_updates);
+                apply_cached_cover_batch(&mut vns_for_cover, &mut cache_stats_rev, batch);
+            }
+        }
+        if !pending_updates.is_empty() {
+            apply_cached_cover_batch(&mut vns_for_cover, &mut cache_stats_rev, pending_updates);
+        }
+    });
+}
+
+fn apply_cached_cover_batch(
+    vns: &mut Signal<Vec<VisualNovel>>,
+    cache_stats_rev: &mut Signal<u64>,
+    batch: Vec<(u64, String, String)>,
+) {
+    let mut updates: HashMap<u64, (String, String)> = HashMap::with_capacity(batch.len());
+    for (id, expected_url, cover_path) in batch {
+        updates.insert(id, (expected_url, cover_path));
+    }
+    let mut any_updated = false;
+    {
+        let mut guard = vns.write();
+        for vn in guard.iter_mut() {
+            if let Some((expected_url, cover_path)) = updates.get(&vn.id)
+                && vn.cover_url.as_deref() == Some(expected_url.as_str())
+                && vn.cover_path.is_none()
+            {
+                vn.cover_path = Some(cover_path.clone());
+                any_updated = true;
+            }
+        }
+    }
+    if any_updated {
+        save_vns_or_log(vns, "Could not save cached cover paths".to_string());
+    }
+    let next_rev = *cache_stats_rev.peek() + 1;
+    cache_stats_rev.set(next_rev);
+}
+
+fn sort_vns_slice<T: Borrow<VisualNovel>>(
+    vns: &mut [T],
     mode: &LibrarySortMode,
     descending: bool,
     custom_order: &[u64],
@@ -2354,46 +2831,48 @@ fn sort_vns_slice(
     match mode {
         LibrarySortMode::Added => {
             if descending {
-                vns.sort_by_key(|a| std::cmp::Reverse(a.id));
+                vns.sort_by_key(|a| std::cmp::Reverse(a.borrow().id));
             } else {
-                vns.sort_by_key(|a| a.id);
+                vns.sort_by_key(|a| a.borrow().id);
             }
         }
         LibrarySortMode::RatingDesc => {
             if descending {
-                vns.sort_by_key(|a| std::cmp::Reverse(a.rating.unwrap_or(0)));
+                vns.sort_by_key(|a| std::cmp::Reverse(a.borrow().rating.unwrap_or(0)));
             } else {
-                vns.sort_by_key(|a| a.rating.unwrap_or(0));
+                vns.sort_by_key(|a| a.borrow().rating.unwrap_or(0));
             }
         }
         LibrarySortMode::TitleAsc | LibrarySortMode::TitleDesc => {
             if descending {
-                vns.sort_by_cached_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
+                vns.sort_by_cached_key(|a| std::cmp::Reverse(a.borrow().title.to_lowercase()));
             } else {
-                vns.sort_by_cached_key(|a| a.title.to_lowercase());
+                vns.sort_by_cached_key(|a| a.borrow().title.to_lowercase());
             }
         }
         LibrarySortMode::LastPlayed => {
             if descending {
-                vns.sort_by_cached_key(|a| std::cmp::Reverse(latest_played_at(a)));
+                vns.sort_by_cached_key(|a| std::cmp::Reverse(latest_played_at(a.borrow())));
             } else {
-                vns.sort_by_cached_key(latest_played_at);
+                vns.sort_by_cached_key(|a| latest_played_at(a.borrow()));
             }
         }
         LibrarySortMode::MostPlaytime => {
             if descending {
-                vns.sort_by_cached_key(|a| std::cmp::Reverse(total_playtime_seconds(a)));
+                vns.sort_by_cached_key(|a| std::cmp::Reverse(total_playtime_seconds(a.borrow())));
             } else {
-                vns.sort_by_cached_key(total_playtime_seconds);
+                vns.sort_by_cached_key(|a| total_playtime_seconds(a.borrow()));
             }
         }
         LibrarySortMode::Custom => {
-            let order_map: std::collections::HashMap<u64, usize> = custom_order
+            let order_map: HashMap<u64, usize> = custom_order
                 .iter()
                 .enumerate()
                 .map(|(idx, &id)| (id, idx))
                 .collect();
             vns.sort_by(|a, b| {
+                let a = a.borrow();
+                let b = b.borrow();
                 let pos_a = order_map.get(&a.id).copied();
                 let pos_b = order_map.get(&b.id).copied();
                 match (pos_a, pos_b) {
@@ -2508,5 +2987,33 @@ mod tests {
         sort_vns_slice(&mut vns, &LibrarySortMode::Custom, false, &[2, 1]);
         let ids: Vec<u64> = vns.iter().map(|vn| vn.id).collect();
         assert_eq!(ids, vec![2, 1, 3]);
+    }
+
+    #[test]
+    fn test_repair_missing_cached_covers_clears_stale_path_and_queues_redownload() {
+        let mut vns = vec![
+            VisualNovel {
+                id: 10,
+                title: "Missing local cover".to_string(),
+                cover_path: Some(r"C:\nonexistent_yakata_cover_dir\10.jpg".to_string()),
+                cover_url: Some("https://t.vndb.org/cv/10/10.jpg".to_string()),
+                ..Default::default()
+            },
+            VisualNovel {
+                id: 11,
+                title: "No remote url".to_string(),
+                cover_path: Some(r"C:\nonexistent_yakata_cover_dir\11.jpg".to_string()),
+                cover_url: None,
+                ..Default::default()
+            },
+        ];
+        let (jobs, modified) = repair_missing_cached_covers(&mut vns);
+        assert!(modified);
+        assert!(vns[0].cover_path.is_none());
+        assert!(vns[1].cover_path.is_none());
+        assert_eq!(
+            jobs,
+            vec![(10, "https://t.vndb.org/cv/10/10.jpg".to_string())]
+        );
     }
 }

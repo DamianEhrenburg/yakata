@@ -1,12 +1,23 @@
+use super::AddTab;
 use super::icons::{BookmarkRibbonIcon, PlusIcon, ScoreCrystalBadgeIcon};
-use crate::game_process::resolve_vn_folder;
-use crate::models::{NovelStatus, VisualNovel};
-use base64::Engine;
+use crate::covers::local_path_to_asset_url;
 use dioxus::html::input_data::keyboard_types::{Code, Key, Modifiers};
 use dioxus::prelude::*;
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashSet;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryCardItem {
+    pub id: u64,
+    pub title: String,
+    pub cover_url: Option<String>,
+    pub cover_path: Option<String>,
+    pub is_favourite: bool,
+    pub rating: Option<u8>,
+    pub effective_nsfw: bool,
+    pub is_completed: bool,
+    pub has_folder: bool,
+}
 
 const CONTEXT_MENU_EST_WIDTH: f64 = 196.0;
 const CONTEXT_MENU_EST_HEIGHT: f64 = 172.0;
@@ -55,8 +66,9 @@ fn clamp_context_menu_position(
 
 #[component]
 pub fn LibraryView(
-    vns: Vec<VisualNovel>,
+    cards: Vec<LibraryCardItem>,
     total_vns_count: usize,
+    has_active_filter: bool,
     selected_vn_id: Option<u64>,
     running_vn_ids: HashSet<u64>,
     blur_nsfw: bool,
@@ -65,14 +77,108 @@ pub fn LibraryView(
     on_toggle_favourite: EventHandler<u64>,
     on_mark_completed: EventHandler<u64>,
     on_open_folder: EventHandler<u64>,
-    on_open_add_form: EventHandler<()>,
+    on_open_add_tab: EventHandler<AddTab>,
+    on_empty_button_mounted: EventHandler<Rc<MountedData>>,
     on_reset_filters: EventHandler<()>,
     on_reorder: EventHandler<(u64, Option<u64>)>,
 ) -> Element {
     let mut context_menu = use_signal(|| None::<CardContextMenuState>);
     let mut reorder_announcement = use_signal(String::new);
+    let mut grid_window = use_signal(|| (0usize, 80usize, 0usize, 0usize));
     let active_menu = *context_menu.read();
-    let vns_for_keys = vns.clone();
+    let total_cards = cards.len();
+    let is_virtual_grid = total_cards > 160;
+    let (win_start, win_end, top_spacer_px, bottom_spacer_px) = *grid_window.read();
+    let render_start = if is_virtual_grid { win_start.min(total_cards) } else { 0 };
+    let render_end = if is_virtual_grid {
+        win_end.clamp(render_start, total_cards)
+    } else {
+        total_cards
+    };
+    let cards_for_keys = cards.clone();
+
+    let _virt_eval = use_future(move || async move {
+        let mut eval = document::eval(
+            r#"
+            window.__yakataSendGridWindow = (start, end, topPx, bottomPx) => {
+                dioxus.send([start, end, topPx, bottomPx]);
+            };
+            if (!window.__yakataGridVirtBound) {
+                window.__yakataGridVirtBound = true;
+                let rafPending = false;
+                let lastKey = '';
+                function measure() {
+                    rafPending = false;
+                    if (document.body.classList.contains('grid-dragging')) return;
+                    const grid = document.querySelector('.vn-grid[data-virtual="1"]');
+                    if (!grid) {
+                        lastKey = '';
+                        return;
+                    }
+                    const scroller = grid.closest('.library-section');
+                    if (!scroller) return;
+                    const total = parseInt(grid.dataset.total || '0', 10);
+                    if (total <= 0) return;
+
+                    const style = getComputedStyle(grid);
+                    const colTracks = style.gridTemplateColumns.split(' ').filter(Boolean);
+                    const cols = Math.max(1, colTracks.length);
+                    const colW = parseFloat(colTracks[0]) || 164;
+                    const rowGap = parseFloat(style.rowGap) || 20;
+                    const firstCard = grid.querySelector('.vn-card');
+                    const measuredH = firstCard ? firstCard.getBoundingClientRect().height : 0;
+                    const cardH = measuredH > 80 ? measuredH : ((colW - 2) * 1.5 + 54);
+                    const rowPitch = Math.max(120, cardH + rowGap);
+                    const totalRows = Math.ceil(total / cols);
+                    const viewH = scroller.clientHeight || 800;
+                    const maxScroll = Math.max(0, totalRows * rowPitch - viewH);
+                    const effectiveScroll = Math.min(Math.max(0, scroller.scrollTop), maxScroll);
+
+                    const startRow = Math.min(totalRows, Math.max(0, Math.floor(effectiveScroll / rowPitch) - 3));
+                    const endRow = Math.min(totalRows, Math.ceil((effectiveScroll + viewH) / rowPitch) + 4);
+                    const startCard = Math.min(total, startRow * cols);
+                    const endCard = Math.min(total, endRow * cols);
+                    const topPx = startRow > 0 ? Math.max(0, Math.round(startRow * rowPitch - rowGap)) : 0;
+                    const remRows = Math.max(0, totalRows - endRow);
+                    const bottomPx = remRows > 0 ? Math.max(0, Math.round(remRows * rowPitch - rowGap)) : 0;
+
+                    const key = `${startCard}:${endCard}:${topPx}:${bottomPx}`;
+                    if (key !== lastKey) {
+                        lastKey = key;
+                        window.__yakataSendGridWindow?.(startCard, endCard, topPx, bottomPx);
+                    }
+                }
+                function schedule() {
+                    if (!rafPending) {
+                        rafPending = true;
+                        requestAnimationFrame(measure);
+                    }
+                }
+                document.addEventListener('scroll', (e) => {
+                    if (e.target && e.target.classList && e.target.classList.contains('library-section')) {
+                        schedule();
+                    }
+                }, true);
+                window.__yakataRefreshGridWindow = () => {
+                    lastKey = '';
+                    schedule();
+                };
+                new ResizeObserver(() => schedule()).observe(document.body);
+                new MutationObserver(() => schedule()).observe(document.body, {
+                    attributes: true,
+                    subtree: true,
+                    attributeFilter: ['data-total', 'data-virtual'],
+                });
+            }
+            window.__yakataRefreshGridWindow?.();
+            "#,
+        );
+        while let Ok(range) = eval.recv::<(usize, usize, usize, usize)>().await {
+            if *grid_window.peek() != range {
+                grid_window.set(range);
+            }
+        }
+    });
 
     let _dnd_eval = use_future(move || {
         let on_reorder = on_reorder;
@@ -117,8 +223,11 @@ pub fn LibraryView(
 
                     function applyLiveSlotTransforms(hoverIdx) {
                         const { items, dragIdx } = state;
+                        const prevHover = state.hoverIdx;
                         state.hoverIdx = hoverIdx;
-                        for (let i = 0; i < items.length; i++) {
+                        const from = Math.min(dragIdx, prevHover, hoverIdx);
+                        const to = Math.max(dragIdx, prevHover, hoverIdx);
+                        for (let i = from; i <= to; i++) {
                             let targetSlot = i;
                             if (i === dragIdx) {
                                 targetSlot = hoverIdx;
@@ -173,15 +282,17 @@ pub fn LibraryView(
                         const moved = cur.active && cur.hoverIdx !== cur.dragIdx;
                         if (commit && moved) {
                             const targetIdx = cur.hoverIdx;
+                            const afterWindow = cur.grid.dataset.afterWindowId ? Number(cur.grid.dataset.afterWindowId) : null;
                             const beforeId = targetIdx < cur.dragIdx
                                 ? cur.items[targetIdx].id
-                                : (targetIdx + 1 < cur.items.length ? cur.items[targetIdx + 1].id : null);
+                                : (targetIdx + 1 < cur.items.length ? cur.items[targetIdx + 1].id : afterWindow);
                             let finished = false;
                             const finishStyles = () => {
                                 if (finished) return;
                                 finished = true;
                                 observer.disconnect();
                                 clearLiveStyles(cur, true);
+                                window.__yakataRefreshGridWindow?.();
                             };
                             const observer = new MutationObserver(() => finishStyles());
                             observer.observe(cur.grid, { childList: true });
@@ -197,6 +308,7 @@ pub fn LibraryView(
                         }
                         if (cur.active) {
                             clearLiveStyles(cur, false);
+                            window.__yakataRefreshGridWindow?.();
                         }
                     }
 
@@ -215,7 +327,16 @@ pub fn LibraryView(
                                 delta = Math.ceil(12 * factor);
                             }
                             if (delta !== 0) {
-                                scroller.scrollTop += delta;
+                                let nextScroll = scroller.scrollTop + delta;
+                                if (state.grid.dataset.virtual === '1' && state.items.length > 0) {
+                                    const scrollRect = scroller.getBoundingClientRect();
+                                    const firstTop = state.items[0].top - state.startScrollTop;
+                                    const lastBottom = state.items[state.items.length - 1].bottom - state.startScrollTop;
+                                    const minAllowed = Math.max(0, firstTop - scrollRect.top);
+                                    const maxAllowed = Math.max(minAllowed, lastBottom - scrollRect.bottom + 28);
+                                    nextScroll = Math.max(minAllowed, Math.min(maxAllowed, nextScroll));
+                                }
+                                scroller.scrollTop = nextScroll;
                                 updateDragPosition(state.clientX, state.clientY);
                             }
                         }
@@ -316,6 +437,8 @@ pub fn LibraryView(
                         cleanupDrag(false);
                     });
 
+                    window.addEventListener('blur', () => cleanupDrag(false));
+
                     document.addEventListener('keydown', (e) => {
                         if (state && state.active && e.key === 'Escape') {
                             e.preventDefault();
@@ -340,7 +463,7 @@ pub fn LibraryView(
     });
 
     let context_target = active_menu
-        .and_then(|menu| vns.iter().find(|vn| vn.id == menu.vn_id).cloned())
+        .and_then(|menu| cards.iter().find(|c| c.id == menu.vn_id).cloned())
         .zip(active_menu);
 
     rsx! {
@@ -348,36 +471,84 @@ pub fn LibraryView(
             if total_vns_count == 0 {
                 div { class: "library-empty-state",
                     h3 { "No visual novels yet" }
-                    p { "Add a novel from VNDB or point to a local executable." }
+                    p { "Search VNDB, scan a local folder, or import your VNDB list." }
                     button {
                         class: "library-empty-button",
                         r#type: "button",
-                        onclick: move |_| on_open_add_form.call(()),
+                        onmounted: move |evt| {
+                            on_empty_button_mounted.call(evt.data());
+                        },
+                        onclick: move |_| on_open_add_tab.call(AddTab::Single),
                         PlusIcon { size: 15 }
                         span { "Add visual novel" }
                     }
+                    div { class: "library-empty-links",
+                        button {
+                            class: "library-empty-link",
+                            r#type: "button",
+                            onclick: move |_| on_open_add_tab.call(AddTab::Folder),
+                            "Scan folder"
+                        }
+                        button {
+                            class: "library-empty-link",
+                            r#type: "button",
+                            onclick: move |_| on_open_add_tab.call(AddTab::VndbList),
+                            "Import VNDB list"
+                        }
+                    }
                 }
-            } else if vns.is_empty() {
+            } else if cards.is_empty() {
                 div { class: "library-empty-state",
-                    h3 { "No matching novels" }
-                    p { "Adjust the search query, shelf, or tag filter." }
+                    h3 {
+                        if has_active_filter {
+                            "No matching novels"
+                        } else {
+                            "Nothing on this shelf"
+                        }
+                    }
+                    p {
+                        if has_active_filter {
+                            "Try a different search or filter."
+                        } else {
+                            "Change a novel's status or view your full library."
+                        }
+                    }
                     button {
                         class: "library-empty-button",
                         r#type: "button",
                         onclick: move |_| on_reset_filters.call(()),
-                        "Reset filters"
+                        if has_active_filter {
+                            "Reset filters"
+                        } else {
+                            "Show all novels"
+                        }
                     }
                 }
             } else {
                 p { class: "visually-hidden", role: "status", "{reorder_announcement}" }
-                div { class: "vn-grid",
-                    for (idx, vn) in vns.into_iter().enumerate() {
+                div {
+                    class: "vn-grid",
+                    "data-virtual": if is_virtual_grid { "1" } else { "0" },
+                    "data-total": "{total_cards}",
+                    "data-after-window-id": cards.get(render_end).map(|c| c.id.to_string()).unwrap_or_default(),
+                    onmounted: move |_| {
+                        let _ = document::eval("window.__yakataRefreshGridWindow?.();");
+                    },
+                    if is_virtual_grid && top_spacer_px > 0 {
+                        div {
+                            class: "vn-grid-spacer",
+                            style: "height: {top_spacer_px}px;",
+                            "aria-hidden": "true",
+                        }
+                    }
+                    for (offset, vn) in cards[render_start..render_end].iter().cloned().enumerate() {
                         {
+                            let idx = render_start + offset;
                             let vn_id = vn.id;
                             let vn_title_for_key = vn.title.clone();
-                            let prev_id = idx.checked_sub(1).and_then(|i| vns_for_keys.get(i)).map(|v| v.id);
-                            let after_next_id = vns_for_keys.get(idx + 2).map(|v| v.id);
-                            let can_move_right = idx + 1 < vns_for_keys.len();
+                            let prev_id = idx.checked_sub(1).and_then(|i| cards_for_keys.get(i)).map(|v| v.id);
+                            let after_next_id = cards_for_keys.get(idx + 2).map(|v| v.id);
+                            let can_move_right = idx + 1 < cards_for_keys.len();
                             let card_class = if selected_vn_id == Some(vn_id) {
                                 "vn-card selected"
                             } else {
@@ -454,6 +625,11 @@ pub fn LibraryView(
                                         r#type: "button",
                                         title: "{favourite_label}",
                                         aria_label: "{favourite_label}",
+                                        onkeydown: move |evt| {
+                                            if evt.key() == Key::Enter || evt.key() == Key::Character(" ".to_string()) {
+                                                evt.stop_propagation();
+                                            }
+                                        },
                                         onclick: move |event| {
                                             event.stop_propagation();
                                             on_toggle_favourite.call(vn_id);
@@ -465,7 +641,12 @@ pub fn LibraryView(
                                         }
                                     }
                                     div { class: "vn-cover-frame",
-                                        VnCover { vn: vn.clone(), blur: blur_nsfw && vn.effective_nsfw() }
+                                        VnCover {
+                                            title: vn.title.clone(),
+                                            cover_path: vn.cover_path,
+                                            cover_url: vn.cover_url,
+                                            blur: blur_nsfw && vn.effective_nsfw,
+                                        }
                                     }
                                     div { class: "vn-card-info",
                                         h3 { title: "{vn.title}", "{vn.title}" }
@@ -480,6 +661,13 @@ pub fn LibraryView(
                             }
                         }
                     }
+                    if is_virtual_grid && bottom_spacer_px > 0 {
+                        div {
+                            class: "vn-grid-spacer",
+                            style: "height: {bottom_spacer_px}px;",
+                            "aria-hidden": "true",
+                        }
+                    }
                 }
             }
 
@@ -487,8 +675,8 @@ pub fn LibraryView(
                 {
                     let target_id = target_vn.id;
                     let target_running = running_vn_ids.contains(&target_id);
-                    let target_completed = target_vn.status == Some(NovelStatus::Completed);
-                    let has_folder = resolve_vn_folder(&target_vn).is_some();
+                    let target_completed = target_vn.is_completed;
+                    let has_folder = target_vn.has_folder;
                     let fav_action_label = if target_vn.is_favourite {
                         "Remove from favourites"
                     } else {
@@ -542,7 +730,7 @@ pub fn LibraryView(
                                     context_menu.set(None);
                                     on_launch.call(target_id);
                                 },
-                                if target_running { "Running..." } else { "Launch now" }
+                                if target_running { "Running" } else { "Launch" }
                             }
                             button {
                                 class: "card-context-item",
@@ -565,7 +753,7 @@ pub fn LibraryView(
                                     context_menu.set(None);
                                     on_mark_completed.call(target_id);
                                 },
-                                "Mark Completed"
+                                "Mark as completed"
                             }
                             hr { class: "menu-separator" }
                             button {
@@ -591,19 +779,26 @@ pub fn LibraryView(
 
 pub(crate) fn render_cover(
     src: Option<String>,
-    mut failed_src: Signal<Option<String>>,
+    fallback_src: Option<String>,
+    mut failed_srcs: Signal<Vec<String>>,
     img_class: &'static str,
     placeholder_class: &'static str,
     alt: String,
 ) -> Element {
-    let has_failed = src
-        .as_ref()
-        .is_some_and(|current| failed_src.read().as_ref() == Some(current));
+    let failed = failed_srcs.read();
+    let active_src = [src, fallback_src].into_iter().flatten().find(|candidate| {
+        !candidate.is_empty() && !failed.iter().any(|f| f == candidate)
+    });
+    drop(failed);
+
+    let lazy_loading = if img_class.contains("vn-cover") {
+        "lazy"
+    } else {
+        "eager"
+    };
 
     rsx! {
-        if has_failed {
-            div { class: "{placeholder_class}", "No cover" }
-        } else if let Some(img_src) = src {
+        if let Some(img_src) = active_src {
             {
                 let src_for_error = img_src.clone();
                 rsx! {
@@ -611,9 +806,14 @@ pub(crate) fn render_cover(
                         class: "{img_class}",
                         src: "{img_src}",
                         alt: "{alt}",
+                        loading: "{lazy_loading}",
+                        decoding: "async",
                         draggable: false,
                         onerror: move |_| {
-                            failed_src.set(Some(src_for_error.clone()));
+                            let mut list = failed_srcs.write();
+                            if !list.iter().any(|existing| existing == &src_for_error) {
+                                list.push(src_for_error.clone());
+                            }
                         },
                     }
                 }
@@ -625,73 +825,40 @@ pub(crate) fn render_cover(
 }
 
 #[component]
-fn VnCover(vn: VisualNovel, blur: bool) -> Element {
-    let failed_src = use_signal(|| None::<String>);
-    let title = vn.title.clone();
-    let cover_src = cover_source(vn);
+fn VnCover(
+    title: String,
+    cover_path: Option<String>,
+    cover_url: Option<String>,
+    blur: bool,
+) -> Element {
+    let failed_srcs = use_signal(Vec::<String>::new);
+    let (primary_src, fallback_src) = cover_sources(cover_path.as_deref(), cover_url.as_deref());
     let cover_class = if blur { "vn-cover nsfw-blur" } else { "vn-cover" };
 
     render_cover(
-        cover_src,
-        failed_src,
+        primary_src,
+        fallback_src,
+        failed_srcs,
         cover_class,
         "vn-cover-placeholder",
         format!("Cover art for {title}"),
     )
 }
 
-pub fn cover_source(vn: VisualNovel) -> Option<String> {
-    if let Some(path) = vn.cover_path
-        && let Some(data_url) = local_cover_source(path)
+pub fn cover_sources(
+    cover_path: Option<&str>,
+    cover_url: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let remote = cover_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(path) = cover_path
+        && let Some(asset_url) = local_path_to_asset_url(path)
     {
-        return Some(data_url);
+        return (Some(asset_url), remote);
     }
-    vn.cover_url
-}
-
-fn local_cover_source(path: String) -> Option<String> {
-    local_path_to_data_url(&path)
-}
-
-fn data_url_cache() -> &'static Mutex<HashMap<String, String>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub fn invalidate_cover_cache(path: &str) {
-    if let Ok(mut cache) = data_url_cache().lock() {
-        cache.remove(path);
-    }
-}
-
-pub fn local_path_to_data_url(path: &str) -> Option<String> {
-    if let Ok(cache) = data_url_cache().lock()
-        && let Some(cached) = cache.get(path)
-    {
-        return Some(cached.clone());
-    }
-    let image_bytes = fs::read(path).ok()?;
-    let mime_type = image_mime_type(path);
-    let encoded_image = base64::engine::general_purpose::STANDARD.encode(image_bytes);
-    let data_url = format!("data:{mime_type};base64,{encoded_image}");
-    if let Ok(mut cache) = data_url_cache().lock() {
-        if cache.len() >= 256 {
-            cache.clear();
-        }
-        cache.insert(path.to_string(), data_url.clone());
-    }
-    Some(data_url)
-}
-
-fn image_mime_type(path: &str) -> &'static str {
-    let lower_path = path.to_lowercase();
-    if lower_path.ends_with(".png") {
-        "image/png"
-    } else if lower_path.ends_with(".webp") {
-        "image/webp"
-    } else {
-        "image/jpeg"
-    }
+    (remote, None)
 }
 
 #[cfg(test)]

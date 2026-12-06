@@ -1,6 +1,6 @@
 use crate::models::{LaunchMode, NovelStatus, StoryRoute, VisualNovel};
 use crate::views::dropdown::{Dropdown, DropdownOption};
-use crate::views::library::{cover_source, render_cover};
+use crate::views::library::{cover_sources, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
 use super::icons::{
@@ -10,12 +10,41 @@ use super::icons::{
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailTab {
     Info,
     Launch,
     Routes,
     History,
+}
+
+impl DetailTab {
+    fn next(self) -> Self {
+        match self {
+            Self::Info => Self::Launch,
+            Self::Launch => Self::Routes,
+            Self::Routes => Self::History,
+            Self::History => Self::Info,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Info => Self::History,
+            Self::Launch => Self::Info,
+            Self::Routes => Self::Launch,
+            Self::History => Self::Routes,
+        }
+    }
+
+    fn element_id(self) -> &'static str {
+        match self {
+            Self::Info => "detail-tab-info",
+            Self::Launch => "detail-tab-launch",
+            Self::Routes => "detail-tab-routes",
+            Self::History => "detail-tab-history",
+        }
+    }
 }
 
 #[component]
@@ -116,14 +145,14 @@ pub fn DetailView(
     let tag_editor_open = *tag_editor_is_open.read();
     let mut more_menu_open = use_signal(|| false);
     let mut active_tab = use_signal(|| DetailTab::Info);
-    let selected_tab = active_tab.read().clone();
+    let selected_tab = *active_tab.read();
     let mut launch_settings_are_open = use_signal(|| false);
     let launch_settings_open = *launch_settings_are_open.read();
     let mut add_session_open = use_signal(|| false);
     let mut add_session_hours = use_signal(|| "0".to_string());
     let mut add_session_minutes = use_signal(|| "30".to_string());
     let mut add_session_note = use_signal(String::new);
-    let cover_failed_src = use_signal(|| None::<String>);
+    let cover_failed_srcs = use_signal(Vec::<String>::new);
     let total_playtime_seconds: u64 = vn
         .play_sessions
         .iter()
@@ -141,8 +170,12 @@ pub fn DetailView(
         .vndb_length_minutes
         .filter(|&mins| mins > 0)
         .map(|mins| format!("~{}", format_playtime(u64::from(mins) * 60)));
-    let cover_src = cover_source(vn.clone());
-    let mut is_drop_active = use_signal(|| false);
+    let (cover_primary, cover_fallback) =
+        cover_sources(vn.cover_path.as_deref(), vn.cover_url.as_deref());
+    let mut drag_depth = use_signal(|| 0i32);
+    let has_game_folder = vn.executable_path.as_deref().is_some_and(|p| !p.trim().is_empty())
+        || vn.game_folder.as_deref().is_some_and(|p| !p.trim().is_empty())
+        || (vn.launch_mode == LaunchMode::Steam && vn.steam_app_id.is_some());
     let vndb_url = if let Some(ref vid) = vn.vndb_id {
         format!("https://vndb.org/{vid}")
     } else {
@@ -151,24 +184,37 @@ pub fn DetailView(
     };
     let saved_desc_for_mouse = saved_description.clone();
     let saved_desc_for_click = saved_description.clone();
+    let saved_desc_for_key = saved_description.clone();
     let saved_notes_for_mouse = saved_notes.clone();
     let saved_notes_for_click = saved_notes.clone();
+    let saved_notes_for_key = saved_notes.clone();
     let existing_routes_for_key = vn.routes.clone();
     let existing_routes_for_click = vn.routes.clone();
     rsx! {
         section {
-            class: if *is_drop_active.read() { "detail-panel drop-active" } else { "detail-panel" },
+            class: if *drag_depth.read() > 0 { "detail-panel drop-active" } else { "detail-panel" },
+            onkeydown: move |evt| {
+                if evt.key() == Key::Escape && *delete_is_confirming.read() {
+                    evt.stop_propagation();
+                    delete_is_confirming.set(false);
+                }
+            },
+            ondragenter: move |evt| {
+                evt.prevent_default();
+                let next = *drag_depth.read() + 1;
+                drag_depth.set(next);
+            },
             ondragover: move |evt| {
                 evt.prevent_default();
-                is_drop_active.set(true);
             },
             ondragleave: move |_| {
-                is_drop_active.set(false);
+                let next = (*drag_depth.read() - 1).max(0);
+                drag_depth.set(next);
             },
             ondrop: move |evt| {
                 evt.prevent_default();
                 evt.stop_propagation();
-                is_drop_active.set(false);
+                drag_depth.set(0);
                 let paths = crate::views::extract_dropped_paths(&evt);
                 match crate::views::classify_dropped_paths(&paths) {
                     Some(crate::views::DroppedFileKind::Image(path_str)) => {
@@ -200,8 +246,9 @@ pub fn DetailView(
                                 "detail-cover"
                             };
                             render_cover(
-                                cover_src,
-                                cover_failed_src,
+                                cover_primary,
+                                cover_fallback,
+                                cover_failed_srcs,
                                 cover_class,
                                 "detail-cover-placeholder",
                                 format!("Cover art for {}", vn.title),
@@ -250,19 +297,6 @@ pub fn DetailView(
                     div { class: "detail-title-bar",
                         div { class: "detail-title-main",
                             h2 { "{vn.title}" }
-                            if release_year.is_some() || developer_label.is_some() || avg_playtime_label.is_some() {
-                                div { class: "detail-meta-line",
-                                    if let Some(ref year) = release_year {
-                                        span { class: "detail-meta-item", "{year}" }
-                                    }
-                                    if let Some(ref dev) = developer_label {
-                                        span { class: "detail-meta-item detail-meta-dev", "{dev}" }
-                                    }
-                                    if let Some(ref avg) = avg_playtime_label {
-                                        span { class: "detail-meta-item", "{avg}" }
-                                    }
-                                }
-                            }
                         }
                         button {
                             class: "vndb-compact-button",
@@ -276,49 +310,93 @@ pub fn DetailView(
                     }
 
                     div { class: "detail-tabs-wrap",
-                        div { class: "detail-tabs",
+                        div {
+                            class: "detail-tabs",
+                            role: "tablist",
+                            aria_label: "Novel details",
+                            onkeydown: move |evt| {
+                                if evt.key() == Key::ArrowRight {
+                                    evt.prevent_default();
+                                    let next = selected_tab.next();
+                                    active_tab.set(next);
+                                    let _ = document::eval(&format!(
+                                        "document.getElementById('{}')?.focus();",
+                                        next.element_id()
+                                    ));
+                                } else if evt.key() == Key::ArrowLeft {
+                                    evt.prevent_default();
+                                    let prev = selected_tab.prev();
+                                    active_tab.set(prev);
+                                    let _ = document::eval(&format!(
+                                        "document.getElementById('{}')?.focus();",
+                                        prev.element_id()
+                                    ));
+                                }
+                            },
                             button {
+                                id: "detail-tab-info",
                                 class: if selected_tab == DetailTab::Info { "detail-tab active" } else { "detail-tab" },
-                        onclick: move |_| {
-                            active_tab.set(DetailTab::Info);
-                        },
-                        "Info"
+                                r#type: "button",
+                                role: "tab",
+                                tabindex: if selected_tab == DetailTab::Info { "0" } else { "-1" },
+                                aria_selected: if selected_tab == DetailTab::Info { "true" } else { "false" },
+                                onclick: move |_| {
+                                    active_tab.set(DetailTab::Info);
+                                },
+                                "Info"
+                            }
+                            button {
+                                id: "detail-tab-launch",
+                                class: if selected_tab == DetailTab::Launch { "detail-tab active" } else { "detail-tab" },
+                                r#type: "button",
+                                role: "tab",
+                                tabindex: if selected_tab == DetailTab::Launch { "0" } else { "-1" },
+                                aria_selected: if selected_tab == DetailTab::Launch { "true" } else { "false" },
+                                onclick: move |_| {
+                                    active_tab.set(DetailTab::Launch);
+                                },
+                                "Launch"
+                            }
+                            button {
+                                id: "detail-tab-routes",
+                                class: if selected_tab == DetailTab::Routes { "detail-tab active" } else { "detail-tab" },
+                                r#type: "button",
+                                role: "tab",
+                                tabindex: if selected_tab == DetailTab::Routes { "0" } else { "-1" },
+                                aria_selected: if selected_tab == DetailTab::Routes { "true" } else { "false" },
+                                onclick: move |_| {
+                                    active_tab.set(DetailTab::Routes);
+                                },
+                                "Routes"
+                            }
+                            button {
+                                id: "detail-tab-history",
+                                class: if selected_tab == DetailTab::History { "detail-tab active" } else { "detail-tab" },
+                                r#type: "button",
+                                role: "tab",
+                                tabindex: if selected_tab == DetailTab::History { "0" } else { "-1" },
+                                aria_selected: if selected_tab == DetailTab::History { "true" } else { "false" },
+                                onclick: move |_| {
+                                    active_tab.set(DetailTab::History);
+                                },
+                                "History"
+                            }
+                        }
                     }
-                    button {
-                        class: if selected_tab == DetailTab::Launch { "detail-tab active" } else { "detail-tab" },
-                        onclick: move |_| {
-                            active_tab.set(DetailTab::Launch);
-                        },
-                        "Launch"
-                    }
-                    button {
-                        class: if selected_tab == DetailTab::Routes { "detail-tab active" } else { "detail-tab" },
-                        onclick: move |_| {
-                            active_tab.set(DetailTab::Routes);
-                        },
-                        "Routes"
-                    }
-                    button {
-                        class: if selected_tab == DetailTab::History { "detail-tab active" } else { "detail-tab" },
-                        onclick: move |_| {
-                            active_tab.set(DetailTab::History);
-                        },
-                        "History"
-                    }
-                }
-
-            }
                 div { class: "detail-tab-content",
                     if selected_tab == DetailTab::Info {
                         div { class: "detail-info-tracker",
                             div { class: "detail-tracker-status",
                                 Dropdown {
-                                    options: {
-                                        let mut opts = vec![DropdownOption::new("none", "No status")];
-                                        opts.extend(NovelStatus::all().iter().map(|s| DropdownOption::new(s.key(), s.as_str())));
-                                        opts
-                                    },
-                                    selected_value: vn.status.map(|s| s.key()).unwrap_or("none").to_string(),
+                                    options: NovelStatus::all()
+                                        .iter()
+                                        .map(|s| DropdownOption::new(s.key(), s.as_str()))
+                                        .collect(),
+                                    selected_value: vn
+                                        .status
+                                        .map(|s| s.key())
+                                        .unwrap_or("Set status")
+                                        .to_string(),
                                     on_select: move |val: String| {
                                         on_status_change.call((vn.id, NovelStatus::from_key(&val)));
                                     },
@@ -406,8 +484,14 @@ pub fn DetailView(
                                                     class: "tag-editor-input inline",
                                                     value: "{new_tag_value}",
                                                     placeholder: "Tag name",
+                                                    aria_label: "New tag name",
                                                     maxlength: "30",
-                                                    autofocus: true,
+                                                    onmounted: move |evt| {
+                                                        let node = evt.data();
+                                                        spawn(async move {
+                                                            let _ = node.set_focus(true).await;
+                                                        });
+                                                    },
 
                                                     oninput: move |event| {
                                                         let val = event.value();
@@ -437,6 +521,7 @@ pub fn DetailView(
                                                             new_tag_text.set(String::new());
                                                             tag_editor_is_open.set(false);
                                                         } else if event.key() == Key::Escape {
+                                                            event.stop_propagation();
                                                             new_tag_text.set(String::new());
                                                             tag_editor_is_open.set(false);
                                                         }
@@ -464,6 +549,28 @@ pub fn DetailView(
                                 }
                             }
                         }
+                    if release_year.is_some() || developer_label.is_some() || avg_playtime_label.is_some() {
+                        div { class: "detail-facts",
+                            if let Some(ref year) = release_year {
+                                div { class: "detail-fact-item",
+                                    span { class: "detail-fact-label", "Released" }
+                                    span { class: "detail-fact-value", "{year}" }
+                                }
+                            }
+                            if let Some(ref dev) = developer_label {
+                                div { class: "detail-fact-item",
+                                    span { class: "detail-fact-label", "Developer" }
+                                    span { class: "detail-fact-value", "{dev}" }
+                                }
+                            }
+                            if let Some(ref avg) = avg_playtime_label {
+                                div { class: "detail-fact-item",
+                                    span { class: "detail-fact-label", "Avg. length" }
+                                    span { class: "detail-fact-value", "{avg}" }
+                                }
+                            }
+                        }
+                    }
                     div { class: "detail-section-header",
                         h3 { "Description" }
                         button {
@@ -486,6 +593,7 @@ pub fn DetailView(
                                 }
                                 let next_value = !*description_is_editing.read();
                                 if next_value {
+                                    description_cancelled.set(false);
                                     description_draft.set(saved_desc_for_click.clone());
                                 }
                                 description_is_editing.set(next_value);
@@ -501,12 +609,20 @@ pub fn DetailView(
                         if *description_is_editing.read() {
                             textarea {
                                 class: "detail-desc-input",
+                                aria_label: "Novel description",
                                 value: "{description_value}",
                                 onmounted: move |evt| {
                                     let node = evt.data();
                                     spawn(async move {
                                         let _ = node.set_focus(true).await;
                                     });
+                                },
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Escape {
+                                        event.stop_propagation();
+                                        description_draft.set(saved_desc_for_key.clone());
+                                        description_is_editing.set(false);
+                                    }
                                 },
                                 oninput: move |event| {
                                     description_draft.set(event.value());
@@ -551,6 +667,7 @@ pub fn DetailView(
                                 }
                                 let next_value = !*notes_is_editing.read();
                                 if next_value {
+                                    notes_cancelled.set(false);
                                     notes_draft.set(saved_notes_for_click.clone());
                                 }
                                 notes_is_editing.set(next_value);
@@ -567,12 +684,20 @@ pub fn DetailView(
                         if *notes_is_editing.read() {
                             textarea {
                                 class: "notes-input",
+                                aria_label: "Personal notes",
                                 value: "{notes_value}",
                                 onmounted: move |evt| {
                                     let node = evt.data();
                                     spawn(async move {
                                         let _ = node.set_focus(true).await;
                                     });
+                                },
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Escape {
+                                        event.stop_propagation();
+                                        notes_draft.set(saved_notes_for_key.clone());
+                                        notes_is_editing.set(false);
+                                    }
                                 },
                                 oninput: move |event| {
                                     notes_draft.set(event.value());
@@ -599,9 +724,14 @@ pub fn DetailView(
                             input {
                                 id: "detail-executable-path",
                                 value: "{executable_path_value}",
-                                placeholder: "Optional: path to game .exe",
+                                placeholder: "Path to game .exe",
                                 oninput: move |event| {
                                     executable_path_draft.set(event.value());
+                                },
+                                onkeydown: move |evt| {
+                                    if evt.key() == Key::Enter {
+                                        on_executable_path_change.call((vn.id, executable_path_draft.read().clone()));
+                                    }
                                 },
                                 onblur: move |_| {
                                     on_executable_path_change.call((vn.id, executable_path_draft.read().clone()));
@@ -614,8 +744,8 @@ pub fn DetailView(
                                     crate::views::spawn_file_dialog(
                                         || {
                                             AsyncFileDialog::new()
-                                                .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
-                                                .add_filter("All Files", &["*"])
+                                                .add_filter("Executables", &["exe", "bat", "cmd", "bin", "sh", "AppImage"])
+                                                .add_filter("All files", &["*"])
                                                 .pick_file()
                                         },
                                         move |path| {
@@ -669,6 +799,14 @@ pub fn DetailView(
                                 oninput: move |event| {
                                     steam_app_id_draft.set(event.value());
                                 },
+                                onkeydown: move |evt| {
+                                    if evt.key() == Key::Enter {
+                                        let parsed = crate::launcher::parse_steam_app_id(&steam_app_id_draft.read());
+                                        let normalized = parsed.map(|id| id.to_string()).unwrap_or_default();
+                                        steam_app_id_draft.set(normalized.clone());
+                                        on_steam_app_id_change.call((vn.id, normalized));
+                                    }
+                                },
                                 onblur: move |_| {
                                     let parsed = crate::launcher::parse_steam_app_id(&steam_app_id_draft.read());
                                     let normalized = parsed.map(|id| id.to_string()).unwrap_or_default();
@@ -684,6 +822,7 @@ pub fn DetailView(
                     if show_compatibility_settings {
                         button {
                             class: "launch-settings-toggle",
+                            r#type: "button",
                             onclick: move |_| {
                                 launch_settings_are_open.set(!launch_settings_open);
                             },
@@ -829,9 +968,11 @@ pub fn DetailView(
                                             wine_prefix_draft.set(prefix_path.clone());
                                             on_wine_prefix_change.call((vn.id, prefix_path));
                                         },
-                                        option { value: "", "No Steam prefix selected" }
+                                        option { value: "", selected: wine_prefix_value.is_empty(), "No Steam prefix selected" }
                                         for prefix in steam_prefixes.clone() {
-                                            option { value: "{prefix.path}",
+                                            option {
+                                                value: "{prefix.path}",
+                                                selected: prefix.path == wine_prefix_value,
                                                 match prefix.game_name {
                                                     Some(name) => format!("{name} - Steam {}", prefix.app_id),
                                                     None => format!("Steam {}", prefix.app_id),
@@ -841,7 +982,7 @@ pub fn DetailView(
                                         if !wine_prefix_value.is_empty()
                                             && !steam_prefixes.iter().any(|prefix| prefix.path == wine_prefix_value)
                                         {
-                                            option { value: "{wine_prefix_value}", "Custom prefix" }
+                                            option { value: "{wine_prefix_value}", selected: true, "Custom prefix" }
                                         }
                                     }
                                 }
@@ -859,6 +1000,7 @@ pub fn DetailView(
                                 }
                                 button {
                                     class: "fp-button",
+                                    r#type: "button",
                                     onclick: move |_| {
                                         crate::views::spawn_file_dialog(
                                             || AsyncFileDialog::new().pick_folder(),
@@ -881,16 +1023,18 @@ pub fn DetailView(
                                                 wine_locale_draft.set(locale.clone());
                                                 on_wine_locale_change.call((vn.id, locale));
                                             },
-                                            option { value: "", "System locale" }
-                                            option { value: "ja_JP.UTF-8", "Japanese" }
-                                            option { value: "zh_CN.UTF-8", "Chinese Simplified" }
-                                            option { value: "ko_KR.UTF-8", "Korean" }
-                                            option { value: "en_US.UTF-8", "English US" }
+                                            option { value: "", selected: wine_locale_value.is_empty(), "System locale" }
+                                            option { value: "ja_JP.UTF-8", selected: wine_locale_value == "ja_JP.UTF-8", "Japanese" }
+                                            option { value: "zh_CN.UTF-8", selected: wine_locale_value == "zh_CN.UTF-8", "Chinese Simplified" }
+                                            option { value: "ko_KR.UTF-8", selected: wine_locale_value == "ko_KR.UTF-8", "Korean" }
+                                            option { value: "en_US.UTF-8", selected: wine_locale_value == "en_US.UTF-8", "English US" }
                                             if !wine_locale_value.is_empty() && wine_locale_value != "ja_JP.UTF-8"
                                                 && wine_locale_value != "zh_CN.UTF-8" && wine_locale_value != "ko_KR.UTF-8"
                                                 && wine_locale_value != "en_US.UTF-8"
                                             {
-                                                option { value: "{wine_locale_value}",
+                                                option {
+                                                    value: "{wine_locale_value}",
+                                                    selected: true,
                                                     "Custom - {wine_locale_value}"
                                                 }
                                             }
@@ -990,7 +1134,7 @@ pub fn DetailView(
                                     input {
                                         r#type: "number",
                                         min: "0",
-                                        max: "59",
+                                        max: "99999",
                                         value: "{add_session_minutes}",
                                         oninput: move |e| add_session_minutes.set(e.value()),
                                     }
@@ -1006,24 +1150,29 @@ pub fn DetailView(
                                 }
                             }
                             div { class: "add-session-actions",
-                                button {
-                                    class: "add-session-save-btn",
-                                    r#type: "button",
-                                    onclick: move |_| {
-                                        let h: u64 = add_session_hours.read().parse().unwrap_or(0).min(9999);
-                                        let m: u64 = add_session_minutes.read().parse().unwrap_or(0).min(59);
-                                        let total_sec = h.saturating_mul(3600).saturating_add(m.saturating_mul(60));
-                                        if total_sec > 0 {
-                                            let note = add_session_note.read().trim().to_string();
-                                            let note_opt = if note.is_empty() { None } else { Some(note) };
-                                            on_add_play_session.call((vn.id, total_sec, note_opt));
-                                            add_session_open.set(false);
-                                            add_session_hours.set("0".to_string());
-                                            add_session_minutes.set("30".to_string());
-                                            add_session_note.set(String::new());
+                                {
+                                    let session_h: u64 = add_session_hours.read().trim().parse().unwrap_or(0).min(9999);
+                                    let session_m: u64 = add_session_minutes.read().trim().parse().unwrap_or(0).min(99_999);
+                                    let session_total_sec = session_h.saturating_mul(3600).saturating_add(session_m.saturating_mul(60));
+                                    rsx! {
+                                        button {
+                                            class: "add-session-save-btn",
+                                            r#type: "button",
+                                            disabled: session_total_sec == 0,
+                                            onclick: move |_| {
+                                                if session_total_sec > 0 {
+                                                    let note = add_session_note.read().trim().to_string();
+                                                    let note_opt = if note.is_empty() { None } else { Some(note) };
+                                                    on_add_play_session.call((vn.id, session_total_sec, note_opt));
+                                                    add_session_open.set(false);
+                                                    add_session_hours.set("0".to_string());
+                                                    add_session_minutes.set("30".to_string());
+                                                    add_session_note.set(String::new());
+                                                }
+                                            },
+                                            "Save"
                                         }
-                                    },
-                                    "Save"
+                                    }
                                 }
                                 button {
                                     class: "add-session-cancel-btn",
@@ -1075,7 +1224,7 @@ pub fn DetailView(
                             "route-progress-badge"
                         };
                         rsx! {
-                            div { class: "detail-section-header",
+                            div { class: "detail-section-header routes-header",
                                 h3 { "Routes" }
                                 if total_count > 0 {
                                     span { class: "{progress_badge_class}", "{completed_count} / {total_count} completed" }
@@ -1250,14 +1399,19 @@ pub fn DetailView(
                                             class: "dropdown-item detail-menu-btn",
                                             role: "menuitem",
                                             r#type: "button",
+                                            title: if cfg!(target_os = "windows") {
+                                                "Run an installer, patcher, or config tool with this novel's launch environment"
+                                            } else {
+                                                "Run a Windows .exe inside this novel's Wine or Proton prefix"
+                                            },
                                             onclick: move |e| {
                                                 e.stop_propagation();
                                                 more_menu_open.set(false);
                                                 crate::views::spawn_file_dialog(
                                                     || {
                                                         AsyncFileDialog::new()
-                                                            .add_filter("Executables", &["exe", "bin", "sh", "AppImage"])
-                                                            .add_filter("All Files", &["*"])
+                                                            .add_filter("Executables", &["exe", "bat", "cmd", "bin", "sh", "AppImage"])
+                                                            .add_filter("All files", &["*"])
                                                             .pick_file()
                                                     },
                                                     move |path| {
@@ -1269,9 +1423,9 @@ pub fn DetailView(
                                                 );
                                             },
                                             if cfg!(target_os = "windows") {
-                                                "Run helper .exe"
+                                                "Run tool / patcher..."
                                             } else {
-                                                "Run .exe inside prefix"
+                                                "Run .exe inside prefix..."
                                             }
                                         }
                                     }
@@ -1279,12 +1433,14 @@ pub fn DetailView(
                                         class: "dropdown-item detail-menu-btn",
                                         role: "menuitem",
                                         r#type: "button",
+                                        disabled: !has_game_folder,
+                                        title: if has_game_folder { "" } else { "No game folder configured" },
                                         onclick: move |e| {
                                             e.stop_propagation();
                                             more_menu_open.set(false);
                                             on_open_folder.call(vn.id);
                                         },
-                                        "Open game folder"
+                                        "Open folder"
                                     }
                                     hr { class: "menu-separator" }
                                     button {
@@ -1488,6 +1644,11 @@ fn RouteItem(
                 class: "route-checkbox",
                 r#type: "checkbox",
                 checked: route.completed,
+                aria_label: if route.completed {
+                    format!("Mark {route_name} as incomplete")
+                } else {
+                    format!("Mark {route_name} as completed")
+                },
                 title: if route.completed { "Mark as incomplete" } else { "Mark as completed" },
                 onchange: move |_| {
                     on_route_toggle.call((vn_id, route_name_for_toggle.clone()));

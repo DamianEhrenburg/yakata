@@ -151,7 +151,7 @@ pub fn CrystalRatingPicker(
                 "crystal-rating-picker"
             },
             role: "group",
-            aria_label: "Score from 1 to 10",
+            aria_label: "Rating from 1 to 10",
             onmouseleave: move |_| hovered.set(None),
             div { class: "crystal-rating-track",
                 for slot in 1..=5u8 {
@@ -180,7 +180,11 @@ pub fn CrystalRatingPicker(
                                     aria_label: "{left_label}",
                                     onmouseenter: move |_| hovered.set(Some(left_val)),
                                     onclick: move |_| {
-                                        on_change.call(next_rating_on_click(rating, left_val));
+                                        let next = next_rating_on_click(rating, left_val);
+                                        if next.is_none() {
+                                            hovered.set(None);
+                                        }
+                                        on_change.call(next);
                                     },
                                 }
                                 button {
@@ -190,7 +194,11 @@ pub fn CrystalRatingPicker(
                                     aria_label: "{right_label}",
                                     onmouseenter: move |_| hovered.set(Some(right_val)),
                                     onclick: move |_| {
-                                        on_change.call(next_rating_on_click(rating, right_val));
+                                        let next = next_rating_on_click(rating, right_val);
+                                        if next.is_none() {
+                                            hovered.set(None);
+                                        }
+                                        on_change.call(next);
                                     },
                                 }
                             }
@@ -207,7 +215,7 @@ pub fn CrystalRatingPicker(
                 } else {
                     span {
                         class: "crystal-score-empty",
-                        if compact { "None" } else { "No score" }
+                        if compact { "None" } else { "Unrated" }
                     }
                 }
             }

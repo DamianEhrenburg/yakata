@@ -34,6 +34,7 @@ pub fn Dropdown(
 ) -> Element {
     let mut is_open = use_signal(|| false);
     let mut open_upward = use_signal(|| false);
+    let mut open_token = use_signal(|| 0u64);
     let mut trigger_node = use_signal(|| None::<Rc<MountedData>>);
     let force_up = class.split_whitespace().any(|token| token == "drop-up");
 
@@ -53,9 +54,46 @@ pub fn Dropdown(
             },
             tabindex: "-1",
             onkeydown: move |evt| {
-                if evt.key() == Key::Escape && *is_open.read() {
-                    evt.stop_propagation();
-                    is_open.set(false);
+                if !*is_open.read() {
+                    return;
+                }
+                match evt.key() {
+                    Key::Escape => {
+                        evt.stop_propagation();
+                        let next_token = *open_token.read() + 1;
+                        open_token.set(next_token);
+                        is_open.set(false);
+                        if let Some(node) = trigger_node.read().clone() {
+                            spawn(async move {
+                                let _ = node.set_focus(true).await;
+                            });
+                        }
+                    }
+                    Key::ArrowDown | Key::ArrowUp => {
+                        evt.prevent_default();
+                        evt.stop_propagation();
+                        let forward = evt.key() == Key::ArrowDown;
+                        let js = format!(
+                            r#"(function(forward) {{
+                                const dd = document.querySelector('.custom-dropdown.open');
+                                if (!dd) return;
+                                const items = Array.from(dd.querySelectorAll('.dropdown-item'));
+                                if (!items.length) return;
+                                const idx = items.indexOf(document.activeElement);
+                                const next = idx < 0
+                                    ? (forward ? 0 : items.length - 1)
+                                    : (idx + (forward ? 1 : -1) + items.length) % items.length;
+                                items[next].focus();
+                            }})({forward});"#
+                        );
+                        document::eval(&js);
+                    }
+                    Key::Tab => {
+                        let next_token = *open_token.read() + 1;
+                        open_token.set(next_token);
+                        is_open.set(false);
+                    }
+                    _ => {}
                 }
             },
             button {
@@ -63,15 +101,17 @@ pub fn Dropdown(
                 aria_haspopup: "listbox",
                 aria_expanded: if *is_open.read() { "true" } else { "false" },
                 class: if *is_open.read() {
-                    format!("dropdown-trigger open val-{selected_value}")
+                    "dropdown-trigger open"
                 } else {
-                    format!("dropdown-trigger val-{selected_value}")
+                    "dropdown-trigger"
                 },
                 onmounted: move |evt| {
                     trigger_node.set(Some(evt.data()));
                 },
                 onclick: move |e| {
                     e.stop_propagation();
+                    let next_token = *open_token.read() + 1;
+                    open_token.set(next_token);
                     if *is_open.read() {
                         is_open.set(false);
                         return;
@@ -88,7 +128,7 @@ pub fn Dropdown(
                             let bounds = document::eval(
                                 r#"
                                 const el = document.activeElement?.closest('.custom-dropdown') || null;
-                                const scroller = el ? el.closest('.detail-scroll, .add-vn-panel') : null;
+                                const scroller = el ? el.closest('.detail-scroll, .add-vn-panel, .add-vn-form-col') : null;
                                 if (scroller) {
                                     const sr = scroller.getBoundingClientRect();
                                     return [Math.max(0, sr.top), Math.min(window.innerHeight, sr.bottom)];
@@ -112,6 +152,9 @@ pub fn Dropdown(
                         } else {
                             false
                         };
+                        if *open_token.read() != next_token {
+                            return;
+                        }
                         open_upward.set(flip_up);
                         is_open.set(true);
                     });
@@ -126,9 +169,13 @@ pub fn Dropdown(
                     class: "dropdown-backdrop",
                     onclick: move |e| {
                         e.stop_propagation();
+                        let next_token = *open_token.read() + 1;
+                        open_token.set(next_token);
                         is_open.set(false);
                     },
                     onwheel: move |_| {
+                        let next_token = *open_token.read() + 1;
+                        open_token.set(next_token);
                         is_open.set(false);
                     },
                 }
@@ -140,9 +187,9 @@ pub fn Dropdown(
                             let val = opt.value.clone();
                             let is_selected = val == selected_value;
                             let item_class = if is_selected {
-                                format!("dropdown-item selected val-{val}")
+                                "dropdown-item selected"
                             } else {
-                                format!("dropdown-item val-{val}")
+                                "dropdown-item"
                             };
                             rsx! {
                                 button {
@@ -154,8 +201,15 @@ pub fn Dropdown(
                                         let val = val.clone();
                                         move |e| {
                                             e.stop_propagation();
+                                            let next_token = *open_token.read() + 1;
+                                            open_token.set(next_token);
                                             on_select.call(val.clone());
                                             is_open.set(false);
+                                            if let Some(node) = trigger_node.read().clone() {
+                                                spawn(async move {
+                                                    let _ = node.set_focus(true).await;
+                                                });
+                                            }
                                         }
                                     },
                                     span { class: "dropdown-item-main", "{opt.label}" }
