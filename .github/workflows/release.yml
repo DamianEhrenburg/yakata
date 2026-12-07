@@ -11,7 +11,7 @@ permissions:
 
 jobs: 
   windows:
-    name: Windows exe/msi
+    name: Windows release
     runs-on: windows-latest
 
     steps:
@@ -32,7 +32,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Install Dioxus CLI
-        run: cargo install --locked dioxus-cli
+        run: cargo install --locked dioxus-cli --version 0.7.10
 
       - name: Install packing tools
         run: |
@@ -45,6 +45,15 @@ jobs:
       - name: Prepare Windows artifacts
         shell: pwsh
         run: |
+          $version = "${{ github.ref_name }}"
+          if ($version -like "v*") {
+            $version = $version.Substring(1)
+          } elseif (-not $version -or $version -eq "main") {
+            $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          }
+          $setupName = "yakata-$version-setup.exe"
+          $portableName = "yakata-$version-portable.zip"
+
           New-Item -ItemType Directory -Path staging -Force | Out-Null
           $setup = Get-ChildItem -Path target/dx -Filter "*setup.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $setup) {
@@ -54,7 +63,7 @@ jobs:
             Write-Error "NSIS setup executable was not found in target/dx"
             exit 1
           }
-          Copy-Item $setup.FullName -Destination "staging/Yakata-Setup.exe"
+          Copy-Item $setup.FullName -Destination "staging/$setupName"
 
           $appExe = Get-ChildItem -Path target/dx -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*release*windows*app*" } | Select-Object -First 1
           if (-not $appExe) {
@@ -66,11 +75,11 @@ jobs:
           New-Item -ItemType Directory -Path portable_tmp -Force | Out-Null
           Copy-Item "$appDir/*" -Destination "portable_tmp" -Recurse
           New-Item -ItemType File -Path "portable_tmp/portable.txt" -Force | Out-Null
-          Compress-Archive -Path "portable_tmp/*" -DestinationPath "staging/Yakata-Portable.zip" -Force
+          Compress-Archive -Path "portable_tmp/*" -DestinationPath "staging/$portableName" -Force
           Remove-Item -Path "portable_tmp" -Recurse -Force
 
           $checksums = @()
-          foreach ($file in @("Yakata-Setup.exe", "Yakata-Portable.zip")) {
+          foreach ($file in @($setupName, $portableName)) {
             $hash = (Get-FileHash -Path "staging/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
             $checksums += "$hash  $file"
           }
