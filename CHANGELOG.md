@@ -2,6 +2,19 @@
 
 All notable changes to Yakata are documented here.
 
+## [0.4.1] - 2026-12-07
+
+### Changed
+- Dragging additional folders or executables onto `Scan folder` now appends them to the current queue instead of replacing it, preserving existing VNDB matches and skipping duplicates.
+- Added a `Clear list` action in `Scan folder` and renamed selection clearing to `Deselect`.
+- Moved the VNDB link out of the detail title bar into the `Info` metadata block and the `...` menu so long titles use the full panel width.
+- Renamed the secondary executable menu item to `Run another .exe` and removed the redundant `Loaded` label from VNDB search cards.
+
+### Fixed
+- `Browse` and `Scan` misidentifying technical subfolders like Ren'Py's `lib` as a separate game when scanning a single novel folder directly.
+- Uneven `/` separator spacing between executable name, release year, and developer in `Scan folder` and `VNDB list` rows.
+- Dropping a single executable or single game folder onto `Scan folder` switching back to `Single title`.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added
