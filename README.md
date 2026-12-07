@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/DamianEhrenburg/yakata/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.3.2-9b1b30?style=flat-square" alt="Latest release">
+    <img src="https://img.shields.io/badge/release-v0.4.0-9b1b30?style=flat-square" alt="Latest release">
   </a>
   <a href="https://github.com/DamianEhrenburg/yakata/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-3f3f46?style=flat-square" alt="License">
@@ -28,26 +28,27 @@
 
 ## Overview
 
-Yakata is a desktop visual novel launcher and tracker for Windows. It catalogs your collection, pulls metadata and covers from VNDB, monitors playtime across multi-process engine wrappers, and displays Discord Rich Presence.
+Yakata is a desktop visual novel launcher and tracker for Windows. It catalogs your collection, pulls metadata and covers from VNDB, tracks playtime across launcher and wrapper processes, and displays Discord Rich Presence.
 
 ## Features
 
-- Add visual novels manually or fetch metadata and cover art from VNDB
-- Read synopses with expandable spoiler blocks
+- Add visual novels one by one, scan local game folders in bulk via drag-and-drop with VNDB match switching, or import a VNDB user list
+- Pull metadata, descriptions with hidden spoilers, tags, developers, average length, and cover art from VNDB
 - Track total playtime and session logs across child processes and engine wrappers
 - Launch Japanese titles with Locale Emulator directly from the app
-- Filter and sort by reading status, 10-point personal score, favourites, and tags
-- Track story routes, playtime sessions, and personal notes
-- Discord Rich Presence with game status, route, and elapsed playtime
-- Blur adult covers with reveal on hover
-- Export and import library backups as JSON
+- Organize your library with sidebar shelves, clickable tags, search, 10-point crystal ratings, and drag-and-drop custom order
+- Virtualized library grid and local cover caching built to stay fast past 1000+ entries
+- Track story routes, manual sessions, and personal notes
+- Discord Rich Presence with optional app name, game status, active route, and elapsed playtime
+- Blur 18+ covers with reveal on hover
+- Export and import JSON library backups with automatic cover recovery
 
 ## Download
 
 Get the installer or portable archive from [Releases](https://github.com/DamianEhrenburg/yakata/releases/latest):
 
-- `Yakata-Setup.exe` - Windows Installer (NSIS)
-- `Yakata-Portable.zip` - Standalone portable build (stores data in a local `data/` folder via `portable.txt`)
+- `yakata-0.4.0-setup.exe` - Windows NSIS installer
+- `yakata-0.4.0-portable.zip` - Portable build storing data in a local `data/` folder via `portable.txt`
 - `SHA256SUMS.txt` - SHA-256 checksums for release files
 
 ## Building from Source
@@ -55,7 +56,7 @@ Get the installer or portable archive from [Releases](https://github.com/DamianE
 Requires [Rust](https://rustup.rs/) and [Dioxus CLI](https://dioxuslabs.com):
 
 ```bash
-cargo install --locked dioxus-cli
+cargo install --locked dioxus-cli --version 0.7.10
 dx build --release
 ```
 

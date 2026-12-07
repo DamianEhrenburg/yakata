@@ -2,6 +2,33 @@
 
 All notable changes to Yakata are documented here.
 
+## [0.4.0] - 2026-12-07
+
+### Added
+- Sidebar shelves for `All novels`, reading statuses, and `Favourites` with live counts, alongside unified topbar search, sorting, and tag filters.
+- Three-tab Add Visual Novel modal with single-title search, bulk folder scanning, and VNDB user list import.
+- Multi-folder and multi-executable drag-and-drop into the library window and inline VNDB match switching per scanned folder.
+- Direct `Scan folder` and `Import VNDB list` links on the empty library screen.
+- Live drag-and-drop card reordering saved in custom order.
+- 5-shard 1–10 crystal rating picker, clickable tag filter pills, and VNDB release year, developer, and average length fields in the Info tab.
+- Optional Discord Rich Presence `App name` field so you can show either the novel title or a custom app header like `Yakata`.
+- Local cover serving over an async `yakata` custom protocol with path allowlisting, magic-byte validation, and URL-hashed cache filenames.
+
+### Changed
+- Replaced Geist with Cormorant Garamond SemiBold for main display headings, paired with native Segoe UI Variable for interface text.
+- Reworked the library grid, detail panel tabs, Routes layout, VNDB search cards without floating cover badges, and Settings page.
+- Virtualized large libraries past 160 entries and VNDB import lists past 80 rows, with debounced search and bounded background cover caching.
+- Prioritized VNDB cover art over local folder images during folder scanning, and removed `No status` from status dropdowns.
+- Unified button states, keyboard navigation across tabs and dropdowns, and versioned lowercase release filenames `yakata-0.4.0-setup.exe` and `yakata-0.4.0-portable.zip`.
+
+### Fixed
+- Scrollbar jumping on 1000+ entry libraries by replacing `content-visibility: auto` on cards with `contain: layout style`, disabling scroll anchoring, and clamping virtual window bounds.
+- Cover art micro-zooming when switching between detail panel tabs by reserving a stable scrollbar gutter.
+- Missing covers after restoring JSON backups by hashing cache filenames by URL, relinking local cache files offline, falling back to `cover_url` on read errors, and re-caching missing files on startup and import.
+- `Switch` lockout in `Scan folder` when selecting a VNDB match already in the library.
+- Stale play sessions attaching after a backup restore, shared cover files getting removed when deleting duplicate entries, Discord Unicode character length limits, wrapper-process startup grace timing, and Windows atomic file rename locks.
+- Backup import validation with a 32 MB limit and ID normalization, nested `[spoiler]` parsing, and launcher argument isolation for helper tools.
+
 ## [0.3.2] - 2026-11-20
 
 ### Fixed
