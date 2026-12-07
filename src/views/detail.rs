@@ -4,8 +4,8 @@ use crate::views::library::{cover_sources, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
 use super::icons::{
-    BookmarkActionIcon, CloseIcon, CrystalRatingPicker, EditIcon, MinusIcon, MoreDotsIcon,
-    PlusIcon,
+    ArrowUpRightIcon, BookmarkActionIcon, CloseIcon, CrystalRatingPicker, EditIcon, MinusIcon,
+    MoreDotsIcon, PlusIcon,
 };
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
@@ -298,15 +298,6 @@ pub fn DetailView(
                         div { class: "detail-title-main",
                             h2 { "{vn.title}" }
                         }
-                        button {
-                            class: "vndb-compact-button",
-                            r#type: "button",
-                            title: "Open on VNDB",
-                            onclick: move |_| {
-                                let _ = crate::system::open_url(&vndb_url);
-                            },
-                            "VNDB"
-                        }
                     }
 
                     div { class: "detail-tabs-wrap",
@@ -549,25 +540,45 @@ pub fn DetailView(
                                 }
                             }
                         }
-                    if release_year.is_some() || developer_label.is_some() || avg_playtime_label.is_some() {
-                        div { class: "detail-facts",
-                            if let Some(ref year) = release_year {
-                                div { class: "detail-fact-item",
-                                    span { class: "detail-fact-label", "Released" }
-                                    span { class: "detail-fact-value", "{year}" }
-                                }
+                    div { class: "detail-facts",
+                        if let Some(ref year) = release_year {
+                            div { class: "detail-fact-item",
+                                span { class: "detail-fact-label", "Released" }
+                                span { class: "detail-fact-value", "{year}" }
                             }
-                            if let Some(ref dev) = developer_label {
-                                div { class: "detail-fact-item",
-                                    span { class: "detail-fact-label", "Developer" }
-                                    span { class: "detail-fact-value", "{dev}" }
-                                }
+                        }
+                        if let Some(ref dev) = developer_label {
+                            div { class: "detail-fact-item",
+                                span { class: "detail-fact-label", "Developer" }
+                                span { class: "detail-fact-value", "{dev}" }
                             }
-                            if let Some(ref avg) = avg_playtime_label {
-                                div { class: "detail-fact-item",
-                                    span { class: "detail-fact-label", "Avg. length" }
-                                    span { class: "detail-fact-value", "{avg}" }
+                        }
+                        if let Some(ref avg) = avg_playtime_label {
+                            div { class: "detail-fact-item",
+                                span { class: "detail-fact-label", "Avg. length" }
+                                span { class: "detail-fact-value", "{avg}" }
+                            }
+                        }
+                        div { class: "detail-fact-item",
+                            span { class: "detail-fact-label", "VNDB" }
+                            button {
+                                class: "detail-fact-link",
+                                r#type: "button",
+                                title: "Open on VNDB",
+                                onclick: {
+                                    let url = vndb_url.clone();
+                                    move |_| {
+                                        let _ = crate::system::open_url(&url);
+                                    }
+                                },
+                                span {
+                                    if let Some(ref vid) = vn.vndb_id {
+                                        "{vid}"
+                                    } else {
+                                        "Search"
+                                    }
                                 }
+                                ArrowUpRightIcon { size: 12 }
                             }
                         }
                     }
@@ -1399,11 +1410,6 @@ pub fn DetailView(
                                             class: "dropdown-item detail-menu-btn",
                                             role: "menuitem",
                                             r#type: "button",
-                                            title: if cfg!(target_os = "windows") {
-                                                "Run an installer, patcher, or config tool with this novel's launch environment"
-                                            } else {
-                                                "Run a Windows .exe inside this novel's Wine or Proton prefix"
-                                            },
                                             onclick: move |e| {
                                                 e.stop_propagation();
                                                 more_menu_open.set(false);
@@ -1423,11 +1429,25 @@ pub fn DetailView(
                                                 );
                                             },
                                             if cfg!(target_os = "windows") {
-                                                "Run tool / patcher..."
+                                                "Run another .exe"
                                             } else {
-                                                "Run .exe inside prefix..."
+                                                "Run .exe in prefix"
                                             }
                                         }
+                                    }
+                                    button {
+                                        class: "dropdown-item detail-menu-btn",
+                                        role: "menuitem",
+                                        r#type: "button",
+                                        onclick: {
+                                            let url = vndb_url.clone();
+                                            move |e| {
+                                                e.stop_propagation();
+                                                more_menu_open.set(false);
+                                                let _ = crate::system::open_url(&url);
+                                            }
+                                        },
+                                        "Open on VNDB"
                                     }
                                     button {
                                         class: "dropdown-item detail-menu-btn",

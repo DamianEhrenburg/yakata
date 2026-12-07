@@ -193,6 +193,35 @@ pub fn find_cover_image_in_folder(folder: &Path) -> Option<PathBuf> {
     best.map(|(_, path)| path)
 }
 
+fn is_technical_game_subdir(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with('.')
+        || lower.ends_with(".app")
+        || matches!(
+            lower.as_str(),
+            "lib"
+                | "bin"
+                | "binaries"
+                | "renpy"
+                | "game"
+                | "data"
+                | "system"
+                | "engine"
+                | "win32"
+                | "win64"
+                | "x86"
+                | "x64"
+                | "content"
+                | "app"
+                | "release"
+                | "redist"
+                | "_commonredist"
+                | "directx"
+                | "support"
+                | "steam_shader_cache"
+        )
+}
+
 /// Scans immediate subdirectories of `root_folder` for visual novel executables.
 /// Falls back to checking `root_folder` itself if no subdirectories contain games.
 pub fn scan_game_folders(root_folder: &Path) -> Vec<ScannedGameFolder> {
@@ -212,7 +241,7 @@ pub fn scan_game_folders(root_folder: &Path) -> Vec<ScannedGameFolder> {
         let Some(folder_name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if folder_name.starts_with('.') {
+        if is_technical_game_subdir(folder_name) {
             continue;
         }
         if let Some(exe) = find_primary_executable_in_folder(&dir) {
@@ -354,6 +383,32 @@ mod tests {
         assert_eq!(results[1].raw_folder_name, "Subarashiki Hibi");
         assert!(results[1].executable_path.ends_with("SubaHibi.exe"));
         assert!(results[1].cover_path.is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_scan_game_folders_ignores_renpy_lib_subdir_on_single_game_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "yakata_renpy_scan_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let game_root = root.join("Sweetest Monster_v18.10.02");
+        let renpy_lib = game_root.join("lib").join("windows-i686");
+        fs::create_dir_all(&renpy_lib).unwrap();
+        fs::write(game_root.join("Sweetest Monster.exe"), b"").unwrap();
+        fs::write(renpy_lib.join("Sweetest Monster.exe"), b"").unwrap();
+
+        let results = scan_game_folders(&game_root);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].raw_folder_name, "Sweetest Monster_v18.10.02");
+        assert_eq!(
+            PathBuf::from(&results[0].executable_path),
+            game_root.join("Sweetest Monster.exe")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

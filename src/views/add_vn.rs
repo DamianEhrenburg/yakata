@@ -145,11 +145,11 @@ pub fn AddVnForm(
 
     let mut scan_folder_path = use_signal(String::new);
     let mut scan_items: Signal<Vec<ScanFolderItem>> = use_signal(Vec::new);
-    let scan_status = use_signal(String::new);
+    let mut scan_status = use_signal(String::new);
     let mut scan_batch_status = use_signal(|| Some(NovelStatus::PlanToRead));
     let mut scan_locale_emulator = use_signal(|| false);
-    let scan_is_matching = use_signal(|| false);
-    let scan_request_id = use_signal(|| 0u64);
+    let mut scan_is_matching = use_signal(|| false);
+    let mut scan_request_id = use_signal(|| 0u64);
 
     let mut vndb_list_user_id = use_signal(String::new);
     let mut vndb_list_token = use_signal(String::new);
@@ -1083,8 +1083,6 @@ pub fn AddVnForm(
                                                     }
                                                     if is_already_added {
                                                         span { class: "vndb-result-status in-library", "In library" }
-                                                    } else if result_is_loaded {
-                                                        span { class: "vndb-result-status loaded", "Loaded" }
                                                     }
                                                 }
                                             }
@@ -1204,7 +1202,20 @@ pub fn AddVnForm(
                                                     item.selected = false;
                                                 }
                                             },
-                                            "Clear"
+                                            "Deselect"
+                                        }
+                                        button {
+                                            class: "batch-link-btn",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let next_req = *scan_request_id.peek() + 1;
+                                                scan_request_id.set(next_req);
+                                                scan_is_matching.set(false);
+                                                scan_items.set(Vec::new());
+                                                scan_folder_path.set(String::new());
+                                                scan_status.set(String::new());
+                                            },
+                                            "Clear list"
                                         }
                                         if !folder_status_text.is_empty() {
                                             span { class: "batch-status-summary", role: "status", "{folder_status_text}" }
@@ -1239,15 +1250,17 @@ pub fn AddVnForm(
                                                 .and_then(|n| n.to_str())
                                                 .unwrap_or("")
                                                 .to_string();
-                                            let matched_meta = item.vndb_match.as_ref().map(|vn| {
-                                                let year = vn.released.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
-                                                let dev = format_vndb_developers(&vn.developers).unwrap_or_default();
-                                                [year.to_string(), dev]
-                                                    .into_iter()
-                                                    .filter(|s| !s.is_empty())
-                                                    .collect::<Vec<_>>()
-                                                    .join(" / ")
-                                            });
+                                            let matched_year = item
+                                                .vndb_match
+                                                .as_ref()
+                                                .and_then(|vn| vn.released.as_deref())
+                                                .and_then(|d| d.get(..4))
+                                                .unwrap_or("");
+                                            let matched_dev = item
+                                                .vndb_match
+                                                .as_ref()
+                                                .and_then(|vn| format_vndb_developers(&vn.developers))
+                                                .unwrap_or_default();
                                             let row_disabled = item.in_library;
                                             let can_switch = item.vndb_alternatives.len() > 1 && !item.exe_in_library;
                                             let titles_for_title_edit = existing_titles.clone();
@@ -1308,10 +1321,11 @@ pub fn AddVnForm(
                                                             {
                                                                 span { "Local cover" }
                                                             }
-                                                            if let Some(ref meta) = matched_meta {
-                                                                if !meta.is_empty() {
-                                                                    span { class: "batch-meta-accent", "{meta}" }
-                                                                }
+                                                            if !matched_year.is_empty() {
+                                                                span { class: "batch-meta-accent", "{matched_year}" }
+                                                            }
+                                                            if !matched_dev.is_empty() {
+                                                                span { class: "batch-meta-accent", "{matched_dev}" }
                                                             }
                                                         }
                                                         if item.alternatives_open && can_switch {
@@ -1710,11 +1724,6 @@ pub fn AddVnForm(
                                             let vn_id = row.vn.id.clone();
                                             let year = row.vn.released.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
                                             let dev = format_vndb_developers(&row.vn.developers).unwrap_or_default();
-                                            let meta_line = [year.to_string(), dev]
-                                                .into_iter()
-                                                .filter(|s| !s.is_empty())
-                                                .collect::<Vec<_>>()
-                                                .join(" / ");
                                             let status_label = row.status.map(|s| s.as_str());
                                             let row_disabled = row.in_library;
                                             rsx! {
@@ -1735,9 +1744,14 @@ pub fn AddVnForm(
                                                     }
                                                     div { class: "batch-row-main",
                                                         span { class: "batch-row-title", "{row.vn.title}" }
-                                                        if !meta_line.is_empty() {
+                                                        if !year.is_empty() || !dev.is_empty() {
                                                             div { class: "batch-row-meta",
-                                                                span { "{meta_line}" }
+                                                                if !year.is_empty() {
+                                                                    span { "{year}" }
+                                                                }
+                                                                if !dev.is_empty() {
+                                                                    span { "{dev}" }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -1923,7 +1937,7 @@ fn apply_dropped_payload(
     loaded_result_id: Signal<Option<String>>,
     vndb_sort: Signal<VndbSortOrder>,
     sort_reverse: Signal<bool>,
-    mut scan_folder_path: Signal<String>,
+    scan_folder_path: Signal<String>,
     scan_items: Signal<Vec<ScanFolderItem>>,
     scan_status: Signal<String>,
     scan_is_matching: Signal<bool>,
@@ -1940,19 +1954,14 @@ fn apply_dropped_payload(
         return;
     }
 
-    if source_count > 1 {
+    if prefer_folder_tab || source_count > 1 {
         active_tab.set(AddTab::Folder);
-        let common_dir = payload
-            .folder_paths
-            .first()
-            .or_else(|| payload.executable_paths.first())
-            .and_then(|p| Path::new(p).parent())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        scan_folder_path.set(common_dir);
-        populate_scan_items_from_sources(
+        let next_dir = infer_drop_folder_display(&payload.folder_paths, &payload.executable_paths);
+        let appending = !scan_items.peek().is_empty();
+        let added = populate_scan_items_from_sources(
             &payload.folder_paths,
             &payload.executable_paths,
+            appending,
             existing_titles,
             existing_executables,
             scan_items,
@@ -1960,6 +1969,7 @@ fn apply_dropped_payload(
             scan_is_matching,
             scan_request_id,
         );
+        update_scan_folder_path_after_drop(scan_folder_path, &next_dir, appending, added);
         return;
     }
 
@@ -2030,10 +2040,12 @@ fn apply_dropped_payload(
                 );
             }
         } else {
-            scan_folder_path.set(folder.clone());
             active_tab.set(AddTab::Folder);
-            populate_scan_items(
-                &folder,
+            let appending = !scan_items.peek().is_empty();
+            let added = populate_scan_items_from_sources(
+                std::slice::from_ref(&folder),
+                &[],
+                appending,
                 existing_titles,
                 existing_executables,
                 scan_items,
@@ -2041,20 +2053,73 @@ fn apply_dropped_payload(
                 scan_is_matching,
                 scan_request_id,
             );
+            update_scan_folder_path_after_drop(scan_folder_path, &folder, appending, added);
         }
     }
 }
 
-fn scanned_entries_to_scan_items(
+fn normalize_exe_key(path: &str) -> String {
+    path.replace('/', "\\").to_lowercase()
+}
+
+fn infer_drop_folder_display(folders: &[String], executables: &[String]) -> String {
+    if folders.len() == 1 && executables.is_empty() {
+        let dir = Path::new(&folders[0]);
+        if dir.is_dir() && find_primary_executable_in_folder(dir).is_none() {
+            return folders[0].clone();
+        }
+    }
+    folders
+        .first()
+        .or_else(|| executables.first())
+        .and_then(|p| Path::new(p).parent())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn update_scan_folder_path_after_drop(
+    mut scan_folder_path: Signal<String>,
+    next_dir: &str,
+    appending: bool,
+    added: usize,
+) {
+    if !appending {
+        scan_folder_path.set(next_dir.to_string());
+    } else if added > 0 {
+        let current_dir = scan_folder_path.peek().trim().to_string();
+        if !current_dir.is_empty()
+            && !next_dir.is_empty()
+            && normalize_exe_key(&current_dir) != normalize_exe_key(next_dir)
+        {
+            scan_folder_path.set(String::new());
+        }
+    }
+}
+
+fn append_scanned_entries(
+    existing_items: &mut Vec<ScanFolderItem>,
     scanned: Vec<ScannedGameFolder>,
     existing_titles: &[String],
     existing_executables: &[String],
-) -> (Vec<ScanFolderItem>, usize) {
-    let mut items = Vec::with_capacity(scanned.len());
-    let mut in_lib_count = 0usize;
-    let mut seen_exes = HashSet::new();
+) -> usize {
+    let mut seen_exes: HashSet<String> = existing_items
+        .iter()
+        .map(|item| normalize_exe_key(&item.executable_path))
+        .collect();
+    let mut seen_titles: HashSet<String> = existing_items
+        .iter()
+        .map(|item| item.title.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut next_key = existing_items
+        .iter()
+        .map(|item| item.key)
+        .max()
+        .map_or(0, |k| k + 1);
+    let mut added = 0usize;
+
     for entry in scanned {
-        let normalized_exe = entry.executable_path.replace('/', "\\").to_lowercase();
+        let normalized_exe = normalize_exe_key(&entry.executable_path);
         if !seen_exes.insert(normalized_exe) {
             continue;
         }
@@ -2064,6 +2129,10 @@ fn scanned_entries_to_scan_items(
         } else {
             cleaned
         };
+        let normalized_title = display_title.trim().to_lowercase();
+        if !normalized_title.is_empty() && !seen_titles.insert(normalized_title) {
+            continue;
+        }
         let exe_in_library = is_vn_in_library(
             "",
             None,
@@ -2081,12 +2150,8 @@ fn scanned_entries_to_scan_items(
                 &[],
                 &[],
             );
-        if already {
-            in_lib_count += 1;
-        }
-        let key = items.len();
-        items.push(ScanFolderItem {
-            key,
+        existing_items.push(ScanFolderItem {
+            key: next_key,
             title: display_title,
             raw_folder_name: entry.raw_folder_name,
             executable_path: entry.executable_path,
@@ -2099,25 +2164,25 @@ fn scanned_entries_to_scan_items(
             alternatives_open: false,
             match_failed: false,
         });
+        next_key += 1;
+        added += 1;
     }
-    (items, in_lib_count)
+
+    added
 }
 
 #[allow(clippy::too_many_arguments)]
 fn populate_scan_items_from_sources(
     folders: &[String],
     executables: &[String],
+    append: bool,
     existing_titles: &[String],
     existing_executables: &[String],
     mut scan_items: Signal<Vec<ScanFolderItem>>,
     mut scan_status: Signal<String>,
     mut scan_is_matching: Signal<bool>,
     mut scan_request_id: Signal<u64>,
-) {
-    let next_req = *scan_request_id.peek() + 1;
-    scan_request_id.set(next_req);
-    scan_is_matching.set(false);
-
+) -> usize {
     let mut scanned = Vec::new();
     for folder_str in folders {
         let dir = Path::new(folder_str);
@@ -2166,20 +2231,54 @@ fn populate_scan_items_from_sources(
     }
 
     if scanned.is_empty() {
-        scan_items.set(Vec::new());
+        if !append {
+            let next_req = *scan_request_id.peek() + 1;
+            scan_request_id.set(next_req);
+            scan_is_matching.set(false);
+            scan_items.set(Vec::new());
+        }
         scan_status.set("No game executables found in dropped items.".to_string());
-        return;
+        return 0;
     }
 
-    let (items, in_lib_count) =
-        scanned_entries_to_scan_items(scanned, existing_titles, existing_executables);
+    if append {
+        let mut guard = scan_items.write();
+        let added = append_scanned_entries(&mut guard, scanned, existing_titles, existing_executables);
+        let total = guard.len();
+        let in_lib_count = guard.iter().filter(|item| item.in_library).count();
+        drop(guard);
+
+        if added == 0 {
+            scan_status.set("Dropped items are already in the list.".to_string());
+            return 0;
+        }
+
+        let next_req = *scan_request_id.peek() + 1;
+        scan_request_id.set(next_req);
+        scan_is_matching.set(false);
+        if in_lib_count > 0 {
+            scan_status.set(format!("+{added} added ({total} total, {in_lib_count} in library)"));
+        } else {
+            scan_status.set(format!("+{added} added ({total} total)"));
+        }
+        return added;
+    }
+
+    let next_req = *scan_request_id.peek() + 1;
+    scan_request_id.set(next_req);
+    scan_is_matching.set(false);
+
+    let mut items = Vec::with_capacity(scanned.len());
+    let added = append_scanned_entries(&mut items, scanned, existing_titles, existing_executables);
     let total = items.len();
+    let in_lib_count = items.iter().filter(|item| item.in_library).count();
     scan_items.set(items);
     if in_lib_count > 0 {
         scan_status.set(format!("{total} found ({in_lib_count} in library)"));
     } else {
         scan_status.set(format!("{total} found"));
     }
+    added
 }
 
 fn populate_scan_items(
@@ -2216,9 +2315,10 @@ fn populate_scan_items(
         return;
     }
 
-    let (items, in_lib_count) =
-        scanned_entries_to_scan_items(scanned, existing_titles, existing_executables);
+    let mut items = Vec::with_capacity(scanned.len());
+    append_scanned_entries(&mut items, scanned, existing_titles, existing_executables);
     let total = items.len();
+    let in_lib_count = items.iter().filter(|item| item.in_library).count();
     scan_items.set(items);
     if in_lib_count > 0 {
         scan_status.set(format!("{total} found ({in_lib_count} in library)"));
@@ -2293,6 +2393,15 @@ fn execute_batch_vndb_match(
                         &[],
                     );
                     let mut guard = scan_items.write();
+                    let dup_in_queue = guard.iter().enumerate().any(|(other_idx, other)| {
+                        other_idx != idx
+                            && other.selected
+                            && (other.title.trim().eq_ignore_ascii_case(best.title.trim())
+                                || other
+                                    .vndb_match
+                                    .as_ref()
+                                    .is_some_and(|m| m.id.eq_ignore_ascii_case(&best.id)))
+                    });
                     if let Some(entry) = guard.get_mut(idx) {
                         let final_already = entry.exe_in_library || already;
                         entry.title = best.title.clone();
@@ -2301,7 +2410,7 @@ fn execute_batch_vndb_match(
                         entry.alternatives_open = false;
                         entry.match_failed = false;
                         entry.in_library = final_already;
-                        entry.selected = !final_already;
+                        entry.selected = !final_already && !dup_in_queue;
                         matched_count += 1;
                     }
                 }
@@ -2846,5 +2955,59 @@ mod tests {
         assert_eq!(built.rating, Some(9));
         assert_eq!(built.description.as_deref(), Some("Underwater park mystery."));
         assert_eq!(built.notes, "True route done");
+    }
+
+    #[test]
+    fn test_append_scanned_entries_preserves_existing_and_deduplicates() {
+        let mut items = Vec::new();
+        let first_added = append_scanned_entries(
+            &mut items,
+            vec![ScannedGameFolder {
+                raw_folder_name: "SubaHibi".to_string(),
+                executable_path: r"C:\Games\SubaHibi\BGI.exe".to_string(),
+                cover_path: None,
+            }],
+            &[],
+            &[],
+        );
+        assert_eq!(first_added, 1);
+        items[0].title = "Subarashiki Hibi".to_string();
+
+        let second_added = append_scanned_entries(
+            &mut items,
+            vec![
+                ScannedGameFolder {
+                    raw_folder_name: "SubaHibi".to_string(),
+                    executable_path: "c:/games/subahibi/bgi.exe".to_string(),
+                    cover_path: None,
+                },
+                ScannedGameFolder {
+                    raw_folder_name: "Sweetest Monster_v18.10.02".to_string(),
+                    executable_path: r"C:\Games\Sweetest Monster_v18.10.02\Sweetest Monster.exe"
+                        .to_string(),
+                    cover_path: None,
+                },
+                ScannedGameFolder {
+                    raw_folder_name: "Sweetest Monster".to_string(),
+                    executable_path: r"E:\Games\Sweetest Monster\Sweetest Monster.exe".to_string(),
+                    cover_path: None,
+                },
+                ScannedGameFolder {
+                    raw_folder_name: "Umineko".to_string(),
+                    executable_path: r"D:\Games\Umineko\onscripter-ru.exe".to_string(),
+                    cover_path: None,
+                },
+            ],
+            &[],
+            &[],
+        );
+        assert_eq!(second_added, 2);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].title, "Subarashiki Hibi");
+        assert_eq!(items[0].key, 0);
+        assert_eq!(items[1].key, 1);
+        assert_eq!(items[1].title, "Sweetest Monster");
+        assert_eq!(items[2].key, 2);
+        assert_eq!(items[2].title, "Umineko");
     }
 }

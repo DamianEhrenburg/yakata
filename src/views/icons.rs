@@ -336,6 +336,25 @@ pub fn CloseIcon(#[props(default = 13)] size: u32) -> Element {
 }
 
 #[component]
+pub fn ArrowUpRightIcon(#[props(default = 12)] size: u32) -> Element {
+    rsx! {
+        svg {
+            "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M7 17 17 7" }
+            path { d: "M7 7h10v10" }
+        }
+    }
+}
+
+#[component]
 pub fn PlusIcon(#[props(default = 14)] size: u32) -> Element {
     rsx! {
         svg {
