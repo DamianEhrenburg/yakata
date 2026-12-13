@@ -53,6 +53,7 @@ pub fn DetailView(
     is_running: bool,
     active_tag_filter: Option<String>,
     blur_nsfw: bool,
+    can_sync_vndb: bool,
     wine_runners: Vec<WineRunner>,
     proton_runners: Vec<ProtonRunner>,
     steam_prefixes: Vec<SteamPrefix>,
@@ -80,6 +81,7 @@ pub fn DetailView(
     on_tags_change: EventHandler<(u64, Vec<String>)>,
     on_cover_path_change: EventHandler<(u64, String)>,
     on_cover_refresh: EventHandler<u64>,
+    on_sync_vndb: EventHandler<u64>,
     on_active_route_change: EventHandler<(u64, Option<String>)>,
     on_route_delete: EventHandler<(u64, String)>,
     on_status_change: EventHandler<(u64, Option<NovelStatus>)>,
@@ -1448,6 +1450,19 @@ pub fn DetailView(
                                             }
                                         },
                                         "Open on VNDB"
+                                    }
+                                    if can_sync_vndb {
+                                        button {
+                                            class: "dropdown-item detail-menu-btn",
+                                            role: "menuitem",
+                                            r#type: "button",
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                more_menu_open.set(false);
+                                                on_sync_vndb.call(vn.id);
+                                            },
+                                            "Sync to VNDB"
+                                        }
                                     }
                                     button {
                                         class: "dropdown-item detail-menu-btn",

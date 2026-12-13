@@ -366,6 +366,10 @@ pub struct AppSettings {
     #[serde(default)]
     pub blur_nsfw: bool,
     #[serde(default)]
+    pub vndb_api_token: String,
+    #[serde(default = "default_true")]
+    pub vndb_auto_sync: bool,
+    #[serde(default)]
     pub filter_favourites_only: bool,
     #[serde(default)]
     pub filter_status: Option<NovelStatus>,
@@ -399,6 +403,8 @@ impl Default for AppSettings {
             custom_background_path: None,
             leproc_path: None,
             blur_nsfw: false,
+            vndb_api_token: String::new(),
+            vndb_auto_sync: true,
             filter_favourites_only: false,
             filter_status: None,
             custom_order: Vec::new(),
@@ -514,5 +520,7 @@ mod tests {
         assert!(parsed.discord_show_active_route);
         assert_eq!(parsed.discord_status_text, "Reading");
         assert!(parsed.library_sort_descending);
+        assert!(parsed.vndb_api_token.is_empty());
+        assert!(parsed.vndb_auto_sync);
     }
 }

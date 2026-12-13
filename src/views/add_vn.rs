@@ -101,6 +101,7 @@ impl AddTab {
 #[component]
 pub fn AddVnForm(
     blur_nsfw: bool,
+    saved_vndb_token: String,
     existing_titles: Vec<String>,
     existing_vndb_ids: Vec<String>,
     existing_executables: Vec<String>,
@@ -152,7 +153,7 @@ pub fn AddVnForm(
     let mut scan_request_id = use_signal(|| 0u64);
 
     let mut vndb_list_user_id = use_signal(String::new);
-    let mut vndb_list_token = use_signal(String::new);
+    let mut vndb_list_token = use_signal(move || saved_vndb_token.clone());
     let mut vndb_list_rows: Signal<Vec<VndbListRow>> = use_signal(Vec::new);
     let mut vndb_list_filter = use_signal(|| "all".to_string());
     let mut vndb_list_query = use_signal(String::new);

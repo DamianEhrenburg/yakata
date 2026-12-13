@@ -359,6 +359,7 @@ fn App() -> Element {
     let mut focus_search_pending = use_signal(|| false);
     let mut cache_stats_rev = use_signal(|| 0u64);
     let mut library_generation = use_signal(|| 0u64);
+    let mut vndb_sync_progress = use_signal(|| None::<(usize, usize)>);
     let detected_leproc_path = use_hook(launcher::detect_leproc_path);
 
     let cached_cover_stats = use_memo(move || {
@@ -682,6 +683,27 @@ fn App() -> Element {
 
     let session_tx_for_detail = session_tx.clone();
     let session_tx_for_grid = session_tx;
+
+    let vndb_auto_sync_tx = use_hook(|| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<VndbAutoSyncJob>();
+        let mut notif = notification;
+        spawn(async move {
+            while let Some(job) = rx.recv().await {
+                if let Err(err) =
+                    vndb::update_user_list_entry(&job.vndb_id, job.patch, &job.token).await
+                {
+                    notif.set(Some(AppNotification {
+                        level: NotificationLevel::Warning,
+                        message: format!("VNDB sync failed for \"{}\": {err}", job.title),
+                    }));
+                }
+            }
+        });
+        tx
+    });
+    let vndb_sync_tx_grid = vndb_auto_sync_tx.clone();
+    let vndb_sync_tx_status = vndb_auto_sync_tx.clone();
+    let vndb_sync_tx_rating = vndb_auto_sync_tx;
 
     rsx! {
         document::Link { rel: "stylesheet", href: MAIN_CSS }
@@ -1182,6 +1204,16 @@ fn App() -> Element {
                                             },
                                             "Could not save status".to_string(),
                                         );
+                                        maybe_auto_sync_vndb(
+                                            vns,
+                                            settings,
+                                            &vndb_sync_tx_grid,
+                                            id,
+                                            vndb::VndbSyncPatch {
+                                                status: Some(Some(NovelStatus::Completed)),
+                                                vote: vndb::VndbVoteUpdate::Unchanged,
+                                            },
+                                        );
                                         if let Some(title) = vn_title {
                                             notification.set(Some(AppNotification {
                                                 level: NotificationLevel::Info,
@@ -1227,6 +1259,8 @@ fn App() -> Element {
                                         key: "{vn.id}",
                                         is_running: running_vn_ids.read().contains(&vn.id),
                                         active_tag_filter: selected_tag.clone(),
+                                        can_sync_vndb: vn.vndb_id.is_some()
+                                            && !settings.read().vndb_api_token.trim().is_empty(),
                                         vn,
                                         blur_nsfw: settings.read().blur_nsfw,
                                         wine_runners: wine_runners.clone(),
@@ -1803,6 +1837,56 @@ fn App() -> Element {
                                             });
                                         },
 
+                                        on_sync_vndb: move |id| {
+                                            let token = settings.peek().vndb_api_token.trim().to_string();
+                                            if token.is_empty() {
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Warning,
+                                                    message: "Set a VNDB API token in Settings first".to_string(),
+                                                }));
+                                                return;
+                                            }
+                                            let target = vns
+                                                .peek()
+                                                .iter()
+                                                .find(|vn| vn.id == id)
+                                                .map(|vn| (vn.title.clone(), vn.vndb_id.clone(), vn.status, vn.rating));
+                                            let Some((title, Some(vndb_id), status, rating)) = target else {
+                                                return;
+                                            };
+                                            if status.is_none() && rating.is_none() {
+                                                notification.set(Some(AppNotification {
+                                                    level: NotificationLevel::Info,
+                                                    message: format!("Set a status or rating for \"{title}\" before syncing to VNDB"),
+                                                }));
+                                                return;
+                                            }
+                                            let patch = vndb::VndbSyncPatch {
+                                                status: status.map(Some),
+                                                vote: match rating {
+                                                    Some(r) => vndb::VndbVoteUpdate::Set(r),
+                                                    None => vndb::VndbVoteUpdate::Unchanged,
+                                                },
+                                            };
+                                            let mut notif = notification;
+                                            spawn(async move {
+                                                match vndb::update_user_list_entry(&vndb_id, patch, &token).await {
+                                                    Ok(()) => {
+                                                        notif.set(Some(AppNotification {
+                                                            level: NotificationLevel::Info,
+                                                            message: format!("Synced \"{title}\" to VNDB"),
+                                                        }));
+                                                    }
+                                                    Err(err) => {
+                                                        notif.set(Some(AppNotification {
+                                                            level: NotificationLevel::Error,
+                                                            message: format!("Could not sync \"{title}\" to VNDB: {err}"),
+                                                        }));
+                                                    }
+                                                }
+                                            });
+                                        },
+
                                         on_active_route_change: move |(id, active_route): (u64, Option<String>)| {
                                             update_vn_and_save(
                                                 &mut vns,
@@ -1839,6 +1923,16 @@ fn App() -> Element {
                                                 },
                                                 "Could not save status".to_string(),
                                             );
+                                            maybe_auto_sync_vndb(
+                                                vns,
+                                                settings,
+                                                &vndb_sync_tx_status,
+                                                id,
+                                                vndb::VndbSyncPatch {
+                                                    status: Some(status),
+                                                    vote: vndb::VndbVoteUpdate::Unchanged,
+                                                },
+                                            );
                                         },
 
                                         on_rating_change: move |(id, rating)| {
@@ -1849,6 +1943,19 @@ fn App() -> Element {
                                                     vn.rating = rating;
                                                 },
                                                 "Could not save rating".to_string(),
+                                            );
+                                            maybe_auto_sync_vndb(
+                                                vns,
+                                                settings,
+                                                &vndb_sync_tx_rating,
+                                                id,
+                                                vndb::VndbSyncPatch {
+                                                    status: None,
+                                                    vote: match rating {
+                                                        Some(r) => vndb::VndbVoteUpdate::Set(r),
+                                                        None => vndb::VndbVoteUpdate::Clear,
+                                                    },
+                                                },
                                             );
                                         },
 
@@ -1914,6 +2021,17 @@ fn App() -> Element {
                             leproc_path: settings.read().leproc_path.clone(),
                             detected_leproc_path: detected_leproc_path.clone(),
                             blur_nsfw: settings.read().blur_nsfw,
+                            vndb_api_token: settings.read().vndb_api_token.clone(),
+                            vndb_auto_sync: settings.read().vndb_auto_sync,
+                            vndb_syncable_count: vns
+                                .read()
+                                .iter()
+                                .filter(|vn| {
+                                    vn.vndb_id.is_some()
+                                        && (vn.status.is_some() || vn.rating.is_some())
+                                })
+                                .count(),
+                            vndb_sync_progress: *vndb_sync_progress.read(),
                             cover_cache_stats: *cached_cover_stats.read(),
 
                             on_discord_rich_presence_change: move |enabled| {
@@ -1962,6 +2080,118 @@ fn App() -> Element {
                             on_blur_nsfw_change: move |enabled| {
                                 settings.write().blur_nsfw = enabled;
                                 save_settings_or_log(&settings);
+                            },
+
+                            on_vndb_token_change: move |token: String| {
+                                let trimmed = token.trim().to_string();
+                                if settings.peek().vndb_api_token != trimmed {
+                                    settings.write().vndb_api_token = trimmed;
+                                    save_settings_or_log(&settings);
+                                }
+                            },
+
+                            on_vndb_auto_sync_change: move |enabled| {
+                                settings.write().vndb_auto_sync = enabled;
+                                save_settings_or_log(&settings);
+                            },
+
+                            on_vndb_sync_all: move |token: String| {
+                                if vndb_sync_progress.peek().is_some() {
+                                    return;
+                                }
+                                let trimmed = token.trim().to_string();
+                                if trimmed.is_empty() {
+                                    notification.set(Some(AppNotification {
+                                        level: NotificationLevel::Warning,
+                                        message: "Enter a VNDB API token first".to_string(),
+                                    }));
+                                    return;
+                                }
+                                let jobs: Vec<(String, vndb::VndbSyncPatch)> = vns
+                                    .peek()
+                                    .iter()
+                                    .filter_map(|vn| {
+                                        let vndb_id = vn.vndb_id.as_ref()?.clone();
+                                        if vn.status.is_none() && vn.rating.is_none() {
+                                            return None;
+                                        }
+                                        Some((
+                                            vndb_id,
+                                            vndb::VndbSyncPatch {
+                                                status: vn.status.map(Some),
+                                                vote: match vn.rating {
+                                                    Some(r) => vndb::VndbVoteUpdate::Set(r),
+                                                    None => vndb::VndbVoteUpdate::Unchanged,
+                                                },
+                                            },
+                                        ))
+                                    })
+                                    .collect();
+                                if jobs.is_empty() {
+                                    notification.set(Some(AppNotification {
+                                        level: NotificationLevel::Info,
+                                        message: "No VNDB-linked novels have a status or rating to sync".to_string(),
+                                    }));
+                                    return;
+                                }
+                                let total = jobs.len();
+                                vndb_sync_progress.set(Some((0, total)));
+                                let mut progress_sig = vndb_sync_progress;
+                                let mut notif = notification;
+                                spawn(async move {
+                                    let mut synced = 0usize;
+                                    let mut failed = 0usize;
+                                    let mut rate_limited = false;
+                                    let mut auth_error: Option<String> = None;
+                                    let mut last_err = String::new();
+                                    for (idx, (vndb_id, patch)) in jobs.into_iter().enumerate() {
+                                        match vndb::update_user_list_entry(&vndb_id, patch, &trimmed).await {
+                                            Ok(()) => {
+                                                synced += 1;
+                                            }
+                                            Err(vndb::VndbSyncError::Unauthorized(msg)) => {
+                                                auth_error = Some(msg);
+                                                break;
+                                            }
+                                            Err(vndb::VndbSyncError::RateLimited) => {
+                                                rate_limited = true;
+                                                break;
+                                            }
+                                            Err(vndb::VndbSyncError::Message(msg)) => {
+                                                failed += 1;
+                                                last_err = msg;
+                                            }
+                                        }
+                                        progress_sig.set(Some((idx + 1, total)));
+                                        if idx + 1 < total {
+                                            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+                                        }
+                                    }
+                                    progress_sig.set(None);
+                                    let total_noun = if total == 1 { "novel" } else { "novels" };
+                                    if let Some(msg) = auth_error {
+                                        notif.set(Some(AppNotification {
+                                            level: NotificationLevel::Error,
+                                            message: msg,
+                                        }));
+                                    } else if rate_limited {
+                                        notif.set(Some(AppNotification {
+                                            level: NotificationLevel::Warning,
+                                            message: format!("Synced {synced} of {total} {total_noun} (VNDB rate limit reached)"),
+                                        }));
+                                    } else if failed > 0 {
+                                        notif.set(Some(AppNotification {
+                                            level: NotificationLevel::Warning,
+                                            message: format!("Synced {synced} of {total} {total_noun} ({failed} failed: {last_err})"),
+                                        }));
+                                    } else {
+                                        let noun = if synced == 1 { "novel" } else { "novels" };
+                                        notif.set(Some(AppNotification {
+                                            level: NotificationLevel::Info,
+                                            message: format!("Synced {synced} {noun} to VNDB"),
+                                        }));
+                                    }
+                                });
                             },
 
                             on_open_data_folder: move |_| {
@@ -2184,6 +2414,7 @@ fn App() -> Element {
                         onmousedown: move |e| e.stop_propagation(),
                         AddVnForm {
                             blur_nsfw: settings.read().blur_nsfw,
+                            saved_vndb_token: settings.read().vndb_api_token.clone(),
                             existing_titles: vns.read().iter().map(|vn| vn.title.clone()).collect(),
                             existing_vndb_ids: vns.read().iter().filter_map(|vn| vn.vndb_id.clone()).collect(),
                             existing_executables: vns.read().iter().filter_map(|vn| vn.executable_path.clone()).collect(),
@@ -2664,6 +2895,43 @@ fn update_vn_and_save(
     }
 
     save_vns_or_log(vns, error_message);
+}
+
+struct VndbAutoSyncJob {
+    title: String,
+    vndb_id: String,
+    patch: vndb::VndbSyncPatch,
+    token: String,
+}
+
+fn maybe_auto_sync_vndb(
+    vns: Signal<Vec<VisualNovel>>,
+    settings: Signal<AppSettings>,
+    tx: &tokio::sync::mpsc::UnboundedSender<VndbAutoSyncJob>,
+    id: u64,
+    patch: vndb::VndbSyncPatch,
+) {
+    let (auto_sync, token) = {
+        let s = settings.peek();
+        (s.vndb_auto_sync, s.vndb_api_token.trim().to_string())
+    };
+    if !auto_sync || token.is_empty() {
+        return;
+    }
+    let target = vns
+        .peek()
+        .iter()
+        .find(|vn| vn.id == id)
+        .and_then(|vn| vn.vndb_id.as_ref().map(|vid| (vn.title.clone(), vid.clone())));
+    let Some((title, vndb_id)) = target else {
+        return;
+    };
+    let _ = tx.send(VndbAutoSyncJob {
+        title,
+        vndb_id,
+        patch,
+        token,
+    });
 }
 
 fn save_vns_or_log(vns: &Signal<Vec<VisualNovel>>, error_message: String) {

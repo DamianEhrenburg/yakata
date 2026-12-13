@@ -14,6 +14,10 @@ pub fn SettingsView(
     leproc_path: Option<String>,
     detected_leproc_path: Option<String>,
     blur_nsfw: bool,
+    vndb_api_token: String,
+    vndb_auto_sync: bool,
+    vndb_syncable_count: usize,
+    vndb_sync_progress: Option<(usize, usize)>,
     cover_cache_stats: CoverCacheStats,
     on_discord_rich_presence_change: EventHandler<bool>,
     on_discord_app_name_change: EventHandler<String>,
@@ -23,6 +27,9 @@ pub fn SettingsView(
     on_custom_background_path_change: EventHandler<Option<String>>,
     on_leproc_path_change: EventHandler<Option<String>>,
     on_blur_nsfw_change: EventHandler<bool>,
+    on_vndb_token_change: EventHandler<String>,
+    on_vndb_auto_sync_change: EventHandler<bool>,
+    on_vndb_sync_all: EventHandler<String>,
     on_open_data_folder: EventHandler<()>,
     on_open_logs_folder: EventHandler<()>,
     on_export_library: EventHandler<()>,
@@ -32,10 +39,36 @@ pub fn SettingsView(
     let mut discord_app_name_draft = use_signal(|| discord_app_name.clone());
     let mut discord_status_text_draft = use_signal(|| discord_status_text.clone());
     let mut discord_custom_cover_url_draft = use_signal(|| discord_custom_cover_url.clone());
+    let mut vndb_token_draft = use_signal(|| vndb_api_token.clone());
     let mut import_confirming = use_signal(|| false);
     let discord_app_name_value = discord_app_name_draft.read().clone();
     let discord_status_text_value = discord_status_text_draft.read().clone();
     let discord_custom_cover_url_value = discord_custom_cover_url_draft.read().clone();
+    let vndb_token_value = vndb_token_draft.read().clone();
+    let has_vndb_token = !vndb_token_value.trim().is_empty();
+    let vndb_is_syncing = vndb_sync_progress.is_some();
+    let vndb_sub_toggle_class = if has_vndb_token {
+        "setting-item-row setting-toggle-row"
+    } else {
+        "setting-item-row setting-toggle-row disabled"
+    };
+    let vndb_sub_row_class = if has_vndb_token {
+        "setting-item-row"
+    } else {
+        "setting-item-row disabled"
+    };
+    let vndb_sync_help = if let Some((done, total)) = vndb_sync_progress {
+        format!("Syncing {done} of {total}...")
+    } else if vndb_syncable_count == 0 {
+        "No VNDB-linked novels with a status or rating".to_string()
+    } else {
+        let noun = if vndb_syncable_count == 1 {
+            "novel"
+        } else {
+            "novels"
+        };
+        format!("Push status and rating for {vndb_syncable_count} linked {noun}")
+    };
     let discord_sub_row_class = if discord_rich_presence_enabled {
         "setting-item-row"
     } else {
@@ -289,6 +322,72 @@ pub fn SettingsView(
                                 on_discord_custom_cover_url_change
                                     .call(discord_custom_cover_url_draft.read().clone());
                             },
+                        }
+                    }
+                }
+
+                div { class: "settings-section",
+                    h3 { "VNDB" }
+                    div { class: "setting-item-row",
+                        div { class: "setting-item-copy",
+                            label { class: "setting-item-title", r#for: "setting-vndb-token", "API token" }
+                            span { class: "setting-help", "Requires listwrite permission from your VNDB profile" }
+                        }
+                        input {
+                            id: "setting-vndb-token",
+                            class: "setting-text-input",
+                            r#type: "password",
+                            autocomplete: "off",
+                            spellcheck: "false",
+                            value: "{vndb_token_value}",
+                            placeholder: "Paste VNDB API token",
+                            oninput: move |event| {
+                                vndb_token_draft.set(event.value());
+                            },
+                            onkeydown: move |evt| {
+                                if evt.key() == Key::Enter {
+                                    on_vndb_token_change.call(vndb_token_draft.read().trim().to_string());
+                                }
+                            },
+                            onblur: move |_| {
+                                on_vndb_token_change.call(vndb_token_draft.read().trim().to_string());
+                            },
+                        }
+                    }
+
+                    label { class: "{vndb_sub_toggle_class}",
+                        div { class: "setting-item-copy",
+                            span { class: "setting-item-title", "Auto-sync status & rating" }
+                            span { class: "setting-help", "Push status and rating changes to VNDB (leaves notes untouched)" }
+                        }
+                        input {
+                            class: "setting-checkbox",
+                            r#type: "checkbox",
+                            disabled: !has_vndb_token,
+                            checked: vndb_auto_sync,
+                            onchange: move |event| {
+                                on_vndb_auto_sync_change.call(event.checked());
+                            },
+                        }
+                    }
+
+                    div { class: "{vndb_sub_row_class}",
+                        div { class: "setting-item-copy",
+                            span { class: "setting-item-title", "Sync library" }
+                            span { class: "setting-help", role: "status", aria_live: "polite", "{vndb_sync_help}" }
+                        }
+                        div { class: "setting-item-actions",
+                            button {
+                                class: "fp-button",
+                                r#type: "button",
+                                disabled: !has_vndb_token || vndb_syncable_count == 0 || vndb_is_syncing,
+                                onclick: move |_| {
+                                    let token = vndb_token_draft.read().trim().to_string();
+                                    on_vndb_token_change.call(token.clone());
+                                    on_vndb_sync_all.call(token);
+                                },
+                                if vndb_is_syncing { "Syncing..." } else { "Sync all" }
+                            }
                         }
                     }
                 }

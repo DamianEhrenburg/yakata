@@ -528,6 +528,137 @@ pub fn map_vndb_vote_to_rating(vote: Option<u16>) -> Option<u8> {
         .map(|v| ((v.clamp(10, 100) + 5) / 10) as u8)
 }
 
+fn status_to_vndb_label(status: NovelStatus) -> u32 {
+    match status {
+        NovelStatus::Reading => 1,
+        NovelStatus::Completed => 2,
+        NovelStatus::OnHold => 3,
+        NovelStatus::Dropped => 4,
+        NovelStatus::PlanToRead => 5,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VndbVoteUpdate {
+    Unchanged,
+    Set(u8),
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VndbSyncPatch {
+    pub status: Option<Option<NovelStatus>>,
+    pub vote: VndbVoteUpdate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VndbSyncError {
+    Unauthorized(String),
+    RateLimited,
+    Message(String),
+}
+
+impl std::fmt::Display for VndbSyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unauthorized(msg) | Self::Message(msg) => f.write_str(msg),
+            Self::RateLimited => f.write_str("VNDB rate limit reached. Try again in a moment"),
+        }
+    }
+}
+
+fn build_ulist_patch_body(patch: VndbSyncPatch) -> Option<serde_json::Value> {
+    const ALL_STATUS_LABELS: [u32; 5] = [1, 2, 3, 4, 5];
+    let mut body = serde_json::Map::new();
+
+    if let Some(status_opt) = patch.status {
+        match status_opt {
+            Some(status) => {
+                let target = status_to_vndb_label(status);
+                let unset: Vec<u32> = ALL_STATUS_LABELS
+                    .iter()
+                    .copied()
+                    .filter(|&id| id != target)
+                    .collect();
+                body.insert("labels_set".to_string(), serde_json::json!([target]));
+                body.insert("labels_unset".to_string(), serde_json::json!(unset));
+            }
+            None => {
+                body.insert(
+                    "labels_unset".to_string(),
+                    serde_json::json!(ALL_STATUS_LABELS),
+                );
+            }
+        }
+    }
+
+    match patch.vote {
+        VndbVoteUpdate::Unchanged => {}
+        VndbVoteUpdate::Set(rating) => {
+            let vote = u16::from(rating.clamp(1, 10)) * 10;
+            body.insert("vote".to_string(), serde_json::json!(vote));
+        }
+        VndbVoteUpdate::Clear => {
+            body.insert("vote".to_string(), serde_json::Value::Null);
+        }
+    }
+
+    if body.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(body))
+    }
+}
+
+pub async fn update_user_list_entry(
+    vndb_id: &str,
+    patch: VndbSyncPatch,
+    token: &str,
+) -> Result<(), VndbSyncError> {
+    let normalized_id = parse_vndb_id(vndb_id)
+        .ok_or_else(|| VndbSyncError::Message("Invalid VNDB ID".to_string()))?;
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err(VndbSyncError::Message(
+            "VNDB API token is not set".to_string(),
+        ));
+    }
+    let auth_header =
+        reqwest::header::HeaderValue::from_str(&format!("token {trimmed_token}")).map_err(|_| {
+            VndbSyncError::Message("VNDB API token contains invalid characters".to_string())
+        })?;
+    let Some(body) = build_ulist_patch_body(patch) else {
+        return Ok(());
+    };
+
+    let url = format!("https://api.vndb.org/kana/ulist/{normalized_id}");
+    let response = http_client()
+        .patch(url)
+        .header(reqwest::header::AUTHORIZATION, auth_header)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|err| VndbSyncError::Message(format!("Network error: {err}")))?;
+
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+
+    match status.as_u16() {
+        401 | 403 => Err(VndbSyncError::Unauthorized(
+            "Authentication failed. Make sure your token has listwrite permission".to_string(),
+        )),
+        404 => Err(VndbSyncError::Message(
+            "Visual novel was not found on VNDB".to_string(),
+        )),
+        429 => Err(VndbSyncError::RateLimited),
+        _ => Err(VndbSyncError::Message(format!(
+            "VNDB returned HTTP {status}"
+        ))),
+    }
+}
+
 fn parse_ulist_response(raw_text: &str) -> Result<VndbUlistResponse, String> {
     let mut parsed = serde_json::from_str::<VndbUlistResponse>(raw_text)
         .map_err(|err| format!("Could not parse VNDB response: {err}"))?;
@@ -602,7 +733,7 @@ pub async fn fetch_user_list(
         let status = response.status();
         if !status.is_success() {
             let err_msg = match status.as_u16() {
-                401 | 403 => "Authentication failed. Check your API token permissions (`listread`).".to_string(),
+                401 | 403 => "Authentication failed. Check your API token permissions (listread).".to_string(),
                 404 => "VNDB user was not found or list is private.".to_string(),
                 429 => "VNDB rate limit reached. Try again in a moment.".to_string(),
                 _ => format!("VNDB returned HTTP {status}"),
@@ -1066,5 +1197,45 @@ mod tests {
         let fallback_ranked =
             rank_vndb_matches(vec![first_searchrank, second_popular], &["HENPRI".to_string()]);
         assert_eq!(fallback_ranked[0].id, "v1");
+    }
+
+    #[test]
+    fn test_build_ulist_patch_body_updates_only_requested_fields_and_never_notes() {
+        let status_only = build_ulist_patch_body(VndbSyncPatch {
+            status: Some(Some(NovelStatus::Completed)),
+            vote: VndbVoteUpdate::Unchanged,
+        })
+        .unwrap();
+        assert_eq!(status_only["labels_set"], serde_json::json!([2]));
+        assert_eq!(status_only["labels_unset"], serde_json::json!([1, 3, 4, 5]));
+        assert!(status_only.get("vote").is_none());
+        assert!(status_only.get("notes").is_none());
+
+        let clear_vote = build_ulist_patch_body(VndbSyncPatch {
+            status: None,
+            vote: VndbVoteUpdate::Clear,
+        })
+        .unwrap();
+        assert_eq!(clear_vote["vote"], serde_json::Value::Null);
+        assert!(clear_vote.get("labels_set").is_none());
+        assert!(clear_vote.get("labels_unset").is_none());
+        assert!(clear_vote.get("notes").is_none());
+
+        let combined = build_ulist_patch_body(VndbSyncPatch {
+            status: Some(None),
+            vote: VndbVoteUpdate::Set(9),
+        })
+        .unwrap();
+        assert_eq!(combined["labels_unset"], serde_json::json!([1, 2, 3, 4, 5]));
+        assert!(combined.get("labels_set").is_none());
+        assert_eq!(combined["vote"], serde_json::json!(90));
+
+        assert!(
+            build_ulist_patch_body(VndbSyncPatch {
+                status: None,
+                vote: VndbVoteUpdate::Unchanged,
+            })
+            .is_none()
+        );
     }
 }
