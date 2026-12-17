@@ -1,4 +1,5 @@
 use crate::covers::{CoverCacheStats, format_byte_size};
+use crate::updater::{UpdateState, release_tag_page_url};
 use dioxus::html::input_data::keyboard_types::Key;
 use dioxus::prelude::*;
 
@@ -18,6 +19,7 @@ pub fn SettingsView(
     vndb_auto_sync: bool,
     vndb_syncable_count: usize,
     vndb_sync_progress: Option<(usize, usize)>,
+    update_state: UpdateState,
     cover_cache_stats: CoverCacheStats,
     on_discord_rich_presence_change: EventHandler<bool>,
     on_discord_app_name_change: EventHandler<String>,
@@ -30,6 +32,8 @@ pub fn SettingsView(
     on_vndb_token_change: EventHandler<String>,
     on_vndb_auto_sync_change: EventHandler<bool>,
     on_vndb_sync_all: EventHandler<String>,
+    on_check_updates: EventHandler<()>,
+    on_install_update: EventHandler<String>,
     on_open_data_folder: EventHandler<()>,
     on_open_logs_folder: EventHandler<()>,
     on_export_library: EventHandler<()>,
@@ -68,6 +72,23 @@ pub fn SettingsView(
             "novels"
         };
         format!("Push status and rating for {vndb_syncable_count} linked {noun}")
+    };
+    let update_help = match &update_state {
+        UpdateState::Idle => "Checks GitHub Releases and verifies SHA-256 checksums".to_string(),
+        UpdateState::Checking => "Checking GitHub Releases...".to_string(),
+        UpdateState::UpToDate => "Up to date".to_string(),
+        UpdateState::Available(tag) => format!("Version {tag} is available"),
+        UpdateState::Downloading {
+            tag,
+            percent: Some(pct),
+        } => format!("Downloading {tag} ({pct}%)..."),
+        UpdateState::Downloading { tag, percent: None } => format!("Downloading {tag}..."),
+        UpdateState::Installing(tag) => format!("Starting {tag} update..."),
+    };
+    let update_busy = update_state.is_busy();
+    let available_update_tag = match &update_state {
+        UpdateState::Available(tag) => Some(tag.clone()),
+        _ => None,
     };
     let discord_sub_row_class = if discord_rich_presence_enabled {
         "setting-item-row"
@@ -488,6 +509,62 @@ pub fn SettingsView(
                                     on_open_logs_folder.call(());
                                 },
                                 "Open logs"
+                            }
+                        }
+                    }
+                }
+
+                div { class: "settings-section",
+                    h3 { "Updates" }
+                    div { class: "setting-item-row",
+                        div { class: "setting-item-copy",
+                            span { class: "setting-item-title",
+                                {format!("Yakata v{}", env!("CARGO_PKG_VERSION"))}
+                            }
+                            span { class: "setting-help", role: "status", aria_live: "polite", "{update_help}" }
+                        }
+                        div { class: "setting-item-actions",
+                            if let Some(tag) = available_update_tag {
+                                {
+                                    let install_tag = tag.clone();
+                                    let release_url = release_tag_page_url(&tag);
+                                    rsx! {
+                                        button {
+                                            class: "fp-button",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                let _ = crate::system::open_url(&release_url);
+                                            },
+                                            "Release notes"
+                                        }
+                                        button {
+                                            class: "fp-button",
+                                            r#type: "button",
+                                            onclick: move |_| {
+                                                on_install_update.call(install_tag.clone());
+                                            },
+                                            "Install {tag}"
+                                        }
+                                    }
+                                }
+                            } else {
+                                button {
+                                    class: "fp-button",
+                                    r#type: "button",
+                                    disabled: update_busy,
+                                    onclick: move |_| {
+                                        on_check_updates.call(());
+                                    },
+                                    if matches!(update_state, UpdateState::Checking) {
+                                        "Checking..."
+                                    } else if matches!(update_state, UpdateState::Downloading { .. }) {
+                                        "Downloading..."
+                                    } else if matches!(update_state, UpdateState::Installing(_)) {
+                                        "Installing..."
+                                    } else {
+                                        "Check for updates"
+                                    }
+                                }
                             }
                         }
                     }

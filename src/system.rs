@@ -216,42 +216,60 @@ pub fn extract_tag_from_redirect_location(location: &str) -> Option<&str> {
 }
 
 pub async fn check_latest_github_release() -> Option<String> {
+    match check_latest_github_release_result().await {
+        Ok(tag) => tag,
+        Err(err) => {
+            eprintln!("Failed to check for updates: {err}");
+            None
+        }
+    }
+}
+
+pub async fn check_latest_github_release_result() -> Result<Option<String>, String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .user_agent(concat!("yakata/", env!("CARGO_PKG_VERSION")))
         .build()
-        .ok()?;
+        .map_err(|err| format!("Could not initialize HTTP client: {err}"))?;
 
-    let response = match client
+    let response = client
         .head("https://github.com/DamianEhrenburg/yakata/releases/latest")
         .send()
         .await
-    {
-        Ok(resp) => resp,
-        Err(err) => {
-            eprintln!("Failed to check for updates: {err}");
-            return None;
-        }
-    };
+        .map_err(|err| format!("Network error: {err}"))?;
 
-    let location_header = response.headers().get(reqwest::header::LOCATION)?;
-    let location = location_header.to_str().ok()?;
-    let tag = extract_tag_from_redirect_location(location)?;
+    let status = response.status();
+    if !status.is_redirection() {
+        return Err(format!("GitHub returned HTTP {status}"));
+    }
+    let Some(location_header) = response.headers().get(reqwest::header::LOCATION) else {
+        return Err("GitHub redirect did not include a release tag".to_string());
+    };
+    let Ok(location) = location_header.to_str() else {
+        return Err("GitHub redirect contained an invalid location header".to_string());
+    };
+    let Some(tag) = extract_tag_from_redirect_location(location) else {
+        return Err("GitHub redirect did not point to a release tag".to_string());
+    };
 
     let remote_ver_str = tag
         .strip_prefix('v')
         .or_else(|| tag.strip_prefix('V'))
         .unwrap_or(tag);
-    let (remote_ver, remote_is_pre) = parse_semver(remote_ver_str)?;
-    let (local_ver, local_is_pre) = parse_semver(env!("CARGO_PKG_VERSION"))?;
+    let Some((remote_ver, remote_is_pre)) = parse_semver(remote_ver_str) else {
+        return Ok(None);
+    };
+    let Some((local_ver, local_is_pre)) = parse_semver(env!("CARGO_PKG_VERSION")) else {
+        return Ok(None);
+    };
 
     if (remote_ver > local_ver && (!remote_is_pre || local_is_pre))
         || (remote_ver == local_ver && local_is_pre && !remote_is_pre)
     {
-        Some(tag.to_string())
+        Ok(Some(tag.to_string()))
     } else {
-        None
+        Ok(None)
     }
 }
 

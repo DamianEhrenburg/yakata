@@ -21,10 +21,17 @@ fn settings_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+pub fn is_portable_install() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|dir| dir.join("portable.txt").exists()))
+        .unwrap_or(false)
+}
+
 pub fn yakata_data_dir() -> Result<PathBuf, io::Error> {
-    if let Ok(exe_path) = std::env::current_exe()
+    if is_portable_install()
+        && let Ok(exe_path) = std::env::current_exe()
         && let Some(exe_dir) = exe_path.parent()
-        && exe_dir.join("portable.txt").exists()
     {
         let data_dir = exe_dir.join("data");
         fs::create_dir_all(&data_dir)?;

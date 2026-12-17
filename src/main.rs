@@ -6,6 +6,7 @@ mod logs;
 mod models;
 mod storage;
 mod system;
+mod updater;
 mod views;
 mod vn_markup;
 mod vndb;
@@ -31,6 +32,7 @@ use storage::{
     save_settings,
 };
 use system::{is_flatpak_document_portal_path, open_folder, percent_decode, umu_launcher_is_available};
+use updater::UpdateState;
 use views::{
     AddTab, AddVnForm, DetailView, Dropdown, DropdownOption, LibraryCardItem, LibraryView, NewVN,
     PendingAddPayload, SettingsView, collect_dropped_batch, extract_dropped_paths,
@@ -571,13 +573,15 @@ fn App() -> Element {
         tx
     });
 
-    let available_update = use_signal(|| None::<String>);
+    let mut update_state = use_signal(|| UpdateState::Idle);
     use_hook(|| {
-        let mut update_signal = available_update;
+        let mut update_signal = update_state;
         spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            if let Some(tag) = system::check_latest_github_release().await {
-                update_signal.set(Some(tag));
+            if let Some(tag) = system::check_latest_github_release().await
+                && *update_signal.peek() == UpdateState::Idle
+            {
+                update_signal.set(UpdateState::Available(tag));
             }
         });
     });
@@ -924,15 +928,39 @@ fn App() -> Element {
                     }
 
                     div { class: "sidebar-bottom",
-                        if let Some(ref tag) = *available_update.read() {
-                            div { class: "sidebar-update-wrapper",
-                                button {
-                                    class: "sidebar-update-item",
-                                    title: "Open release page on GitHub",
-                                    onclick: move |_| {
-                                        let _ = system::open_url("https://github.com/DamianEhrenburg/yakata/releases/latest");
-                                    },
-                                    "Update {tag}"
+                        if let Some(tag) = update_state.read().available_tag().map(str::to_string) {
+                            {
+                                let current_update = update_state.read().clone();
+                                let is_busy = current_update.is_busy();
+                                let update_label = match &current_update {
+                                    UpdateState::Downloading {
+                                        percent: Some(pct),
+                                        ..
+                                    } => format!("Downloading {pct}%"),
+                                    UpdateState::Downloading { percent: None, .. } => {
+                                        "Downloading...".to_string()
+                                    }
+                                    UpdateState::Installing(t) => format!("Installing {t}..."),
+                                    _ => format!("Update {tag}"),
+                                };
+                                let click_tag = tag.clone();
+                                rsx! {
+                                    div { class: "sidebar-update-wrapper",
+                                        button {
+                                            class: "sidebar-update-item",
+                                            disabled: is_busy,
+                                            title: "Download and install {tag}",
+                                            onclick: move |_| {
+                                                start_release_install(
+                                                    click_tag.clone(),
+                                                    running_vn_ids,
+                                                    update_state,
+                                                    notification,
+                                                );
+                                            },
+                                            "{update_label}"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2032,6 +2060,7 @@ fn App() -> Element {
                                 })
                                 .count(),
                             vndb_sync_progress: *vndb_sync_progress.read(),
+                            update_state: update_state.read().clone(),
                             cover_cache_stats: *cached_cover_stats.read(),
 
                             on_discord_rich_presence_change: move |enabled| {
@@ -2192,6 +2221,37 @@ fn App() -> Element {
                                         }));
                                     }
                                 });
+                            },
+
+                            on_check_updates: move |_| {
+                                if update_state.peek().is_busy() {
+                                    return;
+                                }
+                                let previous = update_state.peek().clone();
+                                update_state.set(UpdateState::Checking);
+                                let mut state_sig = update_state;
+                                let mut notif = notification;
+                                spawn(async move {
+                                    match system::check_latest_github_release_result().await {
+                                        Ok(Some(tag)) => {
+                                            state_sig.set(UpdateState::Available(tag));
+                                        }
+                                        Ok(None) => {
+                                            state_sig.set(UpdateState::UpToDate);
+                                        }
+                                        Err(err) => {
+                                            state_sig.set(previous);
+                                            notif.set(Some(AppNotification {
+                                                level: NotificationLevel::Error,
+                                                message: format!("Could not check for updates: {err}"),
+                                            }));
+                                        }
+                                    }
+                                });
+                            },
+
+                            on_install_update: move |tag: String| {
+                                start_release_install(tag, running_vn_ids, update_state, notification);
                             },
 
                             on_open_data_folder: move |_| {
@@ -2931,6 +2991,67 @@ fn maybe_auto_sync_vndb(
         vndb_id,
         patch,
         token,
+    });
+}
+
+fn start_release_install(
+    tag: String,
+    running_vn_ids: Signal<HashSet<u64>>,
+    mut update_state: Signal<UpdateState>,
+    mut notification: Signal<Option<AppNotification>>,
+) {
+    if !running_vn_ids.read().is_empty() {
+        notification.set(Some(AppNotification {
+            level: NotificationLevel::Warning,
+            message: "Close running visual novels before updating Yakata".to_string(),
+        }));
+        return;
+    }
+    if update_state.peek().is_busy() {
+        return;
+    }
+    update_state.set(UpdateState::Downloading {
+        tag: tag.clone(),
+        percent: None,
+    });
+    spawn(async move {
+        let mut progress_state = update_state;
+        let tag_for_progress = tag.clone();
+        match updater::download_and_verify_release(&tag, move |percent| {
+            progress_state.set(UpdateState::Downloading {
+                tag: tag_for_progress.clone(),
+                percent,
+            });
+        })
+        .await
+        {
+            Ok(verified) => {
+                update_state.set(UpdateState::Installing(tag.clone()));
+                flush_save_jobs();
+                match updater::launch_verified_update(&verified) {
+                    Ok(()) => {
+                        std::process::exit(0);
+                    }
+                    Err(err) => {
+                        if let Some(dir) = verified.file_path.parent() {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                        update_state.set(UpdateState::Available(tag));
+                        notification.set(Some(AppNotification {
+                            level: NotificationLevel::Error,
+                            message: err,
+                        }));
+                    }
+                }
+            }
+            Err(err) => {
+                update_state.set(UpdateState::Available(tag));
+                notification.set(Some(AppNotification {
+                    level: NotificationLevel::Error,
+                    message: format!("Update failed: {err}"),
+                }));
+            }
+        }
     });
 }
 
