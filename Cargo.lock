@@ -6790,6 +6790,7 @@ dependencies = [
  "dioxus",
  "dirs",
  "discord-rich-presence",
+ "image",
  "reqwest 0.13.4",
  "rfd",
  "serde",

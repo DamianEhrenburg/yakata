@@ -361,6 +361,10 @@ pub struct AppSettings {
     pub library_filter_mode: LibraryFilterMode,
     #[serde(default)]
     pub custom_background_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub adapt_theme_to_wallpaper: bool,
+    #[serde(default)]
+    pub translucent_panels: bool,
     #[serde(default)]
     pub leproc_path: Option<String>,
     #[serde(default)]
@@ -401,6 +405,8 @@ impl Default for AppSettings {
             library_sort_descending: true,
             library_filter_mode: LibraryFilterMode::default(),
             custom_background_path: None,
+            adapt_theme_to_wallpaper: true,
+            translucent_panels: false,
             leproc_path: None,
             blur_nsfw: false,
             vndb_api_token: String::new(),
@@ -520,6 +526,8 @@ mod tests {
         assert!(parsed.discord_show_active_route);
         assert_eq!(parsed.discord_status_text, "Reading");
         assert!(parsed.library_sort_descending);
+        assert!(parsed.adapt_theme_to_wallpaper);
+        assert!(!parsed.translucent_panels);
         assert!(parsed.vndb_api_token.is_empty());
         assert!(parsed.vndb_auto_sync);
     }

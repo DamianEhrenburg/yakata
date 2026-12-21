@@ -70,7 +70,7 @@ pub fn YakataCrystalIcon(
             g { transform: "rotate(14 12 12)",
                 polygon {
                     points: "12,1.5 17.6,10.8 12,22.5 6.4,10.8",
-                    fill: "rgba(18, 20, 30, 0.92)",
+                    fill: "var(--bg-panel-strong)",
                     stroke: "rgba(168, 172, 186, 0.36)",
                     stroke_width: "1.1",
                     stroke_linejoin: "miter",
@@ -100,28 +100,28 @@ pub fn YakataCrystalIcon(
                         },
                         polygon {
                             points: "12,10.8 6.4,10.8 12,22.5",
-                            fill: "#681020",
+                            fill: "color-mix(in oklab, var(--accent) 68%, black)",
                         }
                         polygon {
                             points: "12,1.5 6.4,10.8 12,10.8",
-                            fill: "#9b1b30",
+                            fill: "var(--accent)",
                         }
                         polygon {
                             points: "12,10.8 17.6,10.8 12,22.5",
-                            fill: "#b8243c",
+                            fill: "var(--accent-strong)",
                         }
                         polygon {
                             points: "12,1.5 17.6,10.8 12,10.8",
-                            fill: "#e24761",
+                            fill: "var(--link-text)",
                         }
                         polygon {
                             points: "12,5.2 14.7,10.8 12,17.2 9.3,10.8",
-                            fill: "rgba(255, 196, 206, 0.18)",
+                            fill: "rgba(255, 255, 255, 0.16)",
                         }
                         polygon {
                             points: "12,1.5 17.6,10.8 12,22.5 6.4,10.8",
                             fill: "none",
-                            stroke: "rgba(245, 208, 216, 0.65)",
+                            stroke: "rgba(255, 255, 255, 0.52)",
                             stroke_width: "0.95",
                             stroke_linejoin: "miter",
                         }
@@ -237,17 +237,17 @@ pub fn ScoreCrystalBadgeIcon(#[props(default = 16)] size: u32) -> Element {
             g { transform: "rotate(14 12 12)",
                 polygon {
                     points: "12,1.5 17.6,10.8 12,22.5 6.4,10.8",
-                    fill: "#b8243c",
-                    stroke: "rgba(248, 224, 230, 0.92)",
+                    fill: "var(--accent-strong)",
+                    stroke: "rgba(255, 255, 255, 0.84)",
                     stroke_width: "1.25",
                 }
                 polygon {
                     points: "12,1.5 17.6,10.8 12,10.8",
-                    fill: "#e5566e",
+                    fill: "var(--link-text)",
                 }
                 polygon {
                     points: "12,10.8 6.4,10.8 12,22.5",
-                    fill: "#781224",
+                    fill: "color-mix(in oklab, var(--accent) 76%, black)",
                 }
             }
         }
@@ -270,8 +270,8 @@ pub fn BookmarkRibbonIcon(
             fill: "none",
             path {
                 d: "M2.5 1H17.5V24L10 18.2L2.5 24V1Z",
-                fill: if filled { "#9b1b30" } else { "rgba(14, 15, 22, 0.72)" },
-                stroke: if filled { "#e2687c" } else { "currentColor" },
+                fill: if filled { "var(--accent)" } else { "color-mix(in oklab, var(--bg-panel-solid) 76%, transparent)" },
+                stroke: if filled { "var(--link-text)" } else { "currentColor" },
                 stroke_width: "1.5",
                 stroke_linejoin: "miter",
             }

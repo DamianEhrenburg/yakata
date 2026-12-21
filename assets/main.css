@@ -1,23 +1,25 @@
 :root {
   color-scheme: dark;
   scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
-  --bg: rgba(11, 12, 16, 1);
+  --bg: rgba(10, 8, 10, 1);
 
-  --bg-panel: rgba(14, 15, 22, 0.74);
-  --bg-panel-fade: rgba(14, 15, 22, 0.35);
-  --bg-panel-strong: rgba(18, 20, 30, 0.85);
-  --bg-input: rgba(16, 18, 26, 0.85);
-  --bg-titlebar: rgba(10, 11, 15, 0.65);
-  --bg-cover-placeholder-end: rgba(30, 15, 22, 0.82);
-  --bg-wine-settings: rgba(14, 15, 22, 0.55);
-  --bg-detail-cover-fade: rgba(14, 15, 22, 0.92);
+  --bg-panel: rgba(16, 11, 14, 0.80);
+  --bg-panel-solid: rgba(16, 11, 14, 0.96);
+  --bg-panel-fade: rgba(16, 11, 14, 0.36);
+  --bg-panel-strong: rgba(22, 15, 19, 0.88);
+  --bg-card-surface: rgba(16, 11, 14, 0.94);
+  --bg-input: rgba(19, 13, 16, 0.86);
+  --bg-titlebar: rgba(11, 9, 11, 0.70);
+  --bg-cover-placeholder-end: rgba(28, 14, 20, 0.82);
+  --bg-wine-settings: rgba(16, 11, 14, 0.56);
+  --bg-detail-cover-fade: rgba(16, 11, 14, 0.94);
 
-  --line: rgba(255, 255, 255, 0.08);
+  --line: rgba(226, 230, 244, 0.095);
   --line-strong: rgba(184, 36, 60, 0.42);
 
-  --text: rgba(240, 240, 244, 1);
+  --text: rgba(242, 242, 246, 1);
   --text-on-accent: rgba(255, 255, 255, 1);
-  --muted: rgba(168, 172, 186, 0.82);
+  --muted: rgba(176, 180, 196, 0.84);
   --muted-2: rgba(154, 160, 178, 0.85);
   --link-text: #d6455d;
 
@@ -31,6 +33,12 @@
   --accent-inset-ring: rgba(155, 27, 48, 0.14);
   --accent-card-ring: rgba(155, 27, 48, 0.35);
   --accent-card-shadow: rgba(120, 18, 36, 0.28);
+
+  --btn-primary-bg: linear-gradient(135deg, #801528 0%, #5e0e1d 100%);
+  --btn-primary-hover-bg: linear-gradient(135deg, #b8243c 0%, #961a2e 100%);
+  --btn-primary-active-bg: linear-gradient(135deg, #6b1121 0%, #520c19 100%);
+  --btn-primary-hover-shadow: rgba(130, 18, 38, 0.38);
+  --btn-primary-hover-border: rgba(255, 210, 218, 0.26);
 
   --shadow-detail: rgba(0, 0, 0, 0.32);
 
@@ -232,9 +240,9 @@ label {
   position: absolute;
   inset: -12px;
   background:
-    radial-gradient(ellipse at 50% 115%, rgba(155, 27, 48, 0.16) 0%, rgba(8, 9, 13, 0) 65%),
-    radial-gradient(ellipse at 80% 30%, rgba(0, 0, 0, 0.10) 0%, rgba(8, 9, 13, 0.72) 75%, rgba(6, 7, 10, 0.94) 100%),
-    linear-gradient(90deg, rgba(8, 9, 13, 0.90) 0%, rgba(8, 9, 13, 0.40) 45%, rgba(8, 9, 13, 0.65) 100%),
+    radial-gradient(ellipse at 50% 115%, var(--accent-soft) 0%, rgba(9, 8, 10, 0) 65%),
+    radial-gradient(ellipse at 80% 30%, rgba(0, 0, 0, 0.10) 0%, rgba(9, 8, 10, 0.70) 75%, rgba(7, 6, 8, 0.92) 100%),
+    linear-gradient(90deg, rgba(9, 8, 10, 0.88) 0%, rgba(9, 8, 10, 0.38) 45%, rgba(9, 8, 10, 0.62) 100%),
     var(--app-bg-image);
   background-size: cover;
   background-position: center;
@@ -250,7 +258,7 @@ label {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--line);
-  background: transparent;
+  background: var(--bg-panel-solid);
   padding: 22px 0 14px;
   margin: 0;
   user-select: none;
@@ -337,7 +345,7 @@ label {
 }
 
 .nav-item.shelf-item.active .shelf-bookmark-icon {
-  color: #d63a52;
+  color: var(--link-text);
 }
 
 .shelf-count {
@@ -370,7 +378,7 @@ label {
     transparent
   );
   color: var(--text);
-  box-shadow: inset 4px 0 16px rgba(155, 27, 48, 0.12);
+  box-shadow: inset 4px 0 16px var(--accent-inset-ring);
   border-left-color: var(--accent);
 }
 
@@ -427,8 +435,8 @@ label {
   border-bottom: 1px solid var(--line);
   background: linear-gradient(
     90deg,
-    rgba(155, 27, 48, 0.32),
-    rgba(155, 27, 48, 0.08)
+    color-mix(in oklab, var(--accent) 32%, transparent),
+    color-mix(in oklab, var(--accent) 8%, transparent)
   );
   color: #fff;
   font-size: 13px;
@@ -437,7 +445,7 @@ label {
   padding: 13px 20px;
   margin: 0;
   cursor: pointer;
-  box-shadow: inset 4px 0 16px rgba(155, 27, 48, 0.28);
+  box-shadow: inset 4px 0 16px color-mix(in oklab, var(--accent) 28%, transparent);
   animation: updateItemSlideIn 0.75s cubic-bezier(0.16, 1, 0.3, 1) both;
   transition:
     background 0.2s ease,
@@ -445,14 +453,19 @@ label {
     box-shadow 0.2s ease;
 }
 
-.sidebar-update-item:hover {
+.sidebar-update-item:hover:not(:disabled) {
   background: linear-gradient(
     90deg,
-    rgba(184, 36, 60, 0.45),
-    rgba(184, 36, 60, 0.16)
+    color-mix(in oklab, var(--accent-hover) 45%, transparent),
+    color-mix(in oklab, var(--accent-hover) 16%, transparent)
   );
   color: #fff;
-  box-shadow: inset 4px 0 20px rgba(155, 27, 48, 0.45);
+  box-shadow: inset 4px 0 20px color-mix(in oklab, var(--accent) 45%, transparent);
+}
+
+.sidebar-update-item:disabled {
+  cursor: default;
+  opacity: 0.84;
 }
 
 .main-area {
@@ -477,7 +490,7 @@ label {
   gap: 20px;
   padding: 12px 28px;
   border-bottom: 1px solid var(--line);
-  background: rgba(8, 9, 13, 0.24);
+  background: color-mix(in oklab, var(--bg-panel-solid) 32%, transparent);
   user-select: none;
 }
 
@@ -535,7 +548,7 @@ label {
   min-height: 38px;
   font-size: 14px;
   border-radius: 10px;
-  background: rgba(14, 15, 22, 0.78);
+  background: var(--bg-input);
 }
 
 .library-topbar .dropdown-trigger {
@@ -554,7 +567,7 @@ label {
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(14, 15, 22, 0.78);
+  background: var(--bg-input);
   color: var(--muted);
   font-size: 13px;
   line-height: 1;
@@ -578,7 +591,7 @@ label {
   gap: 6px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(14, 15, 22, 0.78);
+  background: var(--bg-input);
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
@@ -630,7 +643,7 @@ label {
 .dropdown-trigger:hover,
 .dropdown-trigger.open {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent-soft-2), 0 0 12px rgba(155, 27, 48, 0.18);
+  box-shadow: 0 0 0 1px var(--accent-soft-2), 0 0 12px var(--accent-soft);
 }
 
 .dropdown-label {
@@ -690,7 +703,7 @@ label {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  background: #14151e;
+  background: var(--bg-panel-solid);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: var(--radius-md);
   box-shadow: 0 14px 35px rgba(0, 0, 0, 0.85);
@@ -748,12 +761,12 @@ label {
 }
 
 .dropdown-item:hover {
-  background: rgba(155, 27, 48, 0.22);
+  background: color-mix(in oklab, var(--accent) 22%, transparent);
   color: #fff;
 }
 
 .dropdown-item.selected {
-  background: rgba(155, 27, 48, 0.42);
+  background: color-mix(in oklab, var(--accent) 42%, transparent);
   color: #fff;
   font-weight: 600;
 }
@@ -827,7 +840,7 @@ label {
   padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(14, 15, 22, 0.78);
+  background: var(--bg-input);
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
@@ -901,7 +914,7 @@ label {
   margin: 0;
   border-radius: var(--radius-lg);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #111218;
+  background: var(--bg-panel-solid);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85);
 }
 
@@ -1031,19 +1044,19 @@ label {
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: var(--radius-sm);
-  background: #141622;
+  background: var(--bg-input);
   overflow: hidden;
   display: grid;
   place-items: center;
   color: var(--muted);
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 
 .add-vn-thumb-picker:hover {
   border-color: var(--accent);
   color: #fff;
-  background: #181a28;
+  background: color-mix(in oklab, var(--bg-input) 88%, white 12%);
 }
 
 .add-vn-thumb-img {
@@ -1154,20 +1167,18 @@ label {
   font-weight: 500;
 }
 
-.add-vn-details-title::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
-  transition: transform 0.15s ease;
-  margin-right: 2px;
+.disclosure-chevron {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--muted-2);
+  transform: rotate(-90deg);
+  transition: transform 0.16s ease, color 0.16s ease;
 }
 
-.add-vn-details[open] .add-vn-details-title::before {
-  transform: rotate(45deg);
+.disclosure-chevron.open,
+.add-vn-details[open] .disclosure-chevron {
+  transform: rotate(0deg);
 }
 
 .add-vn-details-hint {
@@ -1321,7 +1332,7 @@ label {
   padding: 9px 12px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: var(--radius-sm);
-  background: rgba(14, 15, 22, 0.72);
+  background: color-mix(in oklab, var(--bg-card-surface) 82%, transparent);
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 
@@ -1331,7 +1342,7 @@ label {
 
 .batch-row:hover:not(.in-library) {
   border-color: rgba(255, 255, 255, 0.16);
-  background: rgba(20, 22, 32, 0.85);
+  background: color-mix(in oklab, var(--bg-card-surface) 92%, white 8%);
 }
 
 .batch-row.in-library {
@@ -1373,13 +1384,13 @@ label {
 }
 
 .batch-title-input:hover:not(:disabled) {
-  background: rgba(8, 9, 13, 0.45);
+  background: color-mix(in oklab, var(--bg-input) 58%, transparent);
   border-color: rgba(255, 255, 255, 0.14);
 }
 
 .batch-title-input:focus {
   background: var(--bg-input);
-  border-color: rgba(225, 29, 72, 0.55);
+  border-color: var(--accent-focus-ring);
 }
 
 .batch-title-input:disabled {
@@ -1431,7 +1442,7 @@ label {
 }
 
 .batch-state-badge.matched {
-  color: #fb7185;
+  color: var(--link-text);
   background: transparent;
   border: none;
 }
@@ -1489,8 +1500,8 @@ label {
 
 .batch-alt-option.active {
   color: var(--text);
-  border-color: rgba(225, 29, 72, 0.45);
-  background: rgba(155, 27, 48, 0.16);
+  border-color: var(--line-strong);
+  background: var(--accent-soft);
 }
 
 .batch-alt-title {
@@ -1589,7 +1600,7 @@ label {
   height: 40px;
   font-size: 14px;
   font-weight: 600;
-  background: linear-gradient(135deg, #801528 0%, #5e0e1d 100%);
+  background: var(--btn-primary-bg);
   border: 1px solid rgba(255, 255, 255, 0.10);
   color: rgba(244, 240, 242, 0.92);
   border-radius: var(--radius-sm);
@@ -1599,14 +1610,14 @@ label {
 }
 
 .add-vn-submit-button:hover:not(:disabled) {
-  background: linear-gradient(135deg, #b8243c 0%, #961a2e 100%);
-  border-color: rgba(255, 210, 218, 0.26);
+  background: var(--btn-primary-hover-bg);
+  border-color: var(--btn-primary-hover-border);
   color: #fff;
-  box-shadow: 0 6px 20px rgba(130, 18, 38, 0.38);
+  box-shadow: 0 6px 20px var(--btn-primary-hover-shadow);
 }
 
 .add-vn-submit-button:active {
-  background: linear-gradient(135deg, #6b1121 0%, #520c19 100%);
+  background: var(--btn-primary-active-bg);
   transform: translateY(0);
 }
 
@@ -1666,7 +1677,7 @@ label {
   font-size: 13px;
   white-space: nowrap;
   font-weight: 600;
-  background: rgba(155, 27, 48, 0.2);
+  background: color-mix(in oklab, var(--accent) 20%, transparent);
   border: 1px solid var(--accent);
   color: #fff;
   cursor: pointer;
@@ -1846,7 +1857,7 @@ label {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   position: relative;
-  background: rgba(14, 15, 22, 0.65);
+  background: color-mix(in oklab, var(--bg-card-surface) 74%, transparent);
   padding: 0;
   user-select: none;
   cursor: pointer;
@@ -1910,7 +1921,7 @@ body.grid-dragging * {
   gap: 8px;
   overflow: hidden;
   border-radius: 0 0 11px 11px;
-  background: rgba(14, 15, 22, 0.94);
+  background: var(--bg-card-surface);
 }
 
 .tag-editor {
@@ -1997,7 +2008,7 @@ body.grid-dragging * {
 .tag-chip-remove:hover {
   opacity: 1;
   color: #fff;
-  background: rgba(184, 36, 60, 0.45);
+  background: color-mix(in oklab, var(--accent-strong) 45%, transparent);
   transform: scale(1.15);
 }
 
@@ -2084,7 +2095,7 @@ body.grid-dragging * {
 
 .favourite-button.active {
   color: var(--accent);
-  filter: drop-shadow(0 3px 9px rgba(155, 27, 48, 0.55));
+  filter: drop-shadow(0 3px 9px color-mix(in oklab, var(--accent) 55%, transparent));
   opacity: 1;
   pointer-events: auto;
 }
@@ -2095,7 +2106,7 @@ body.grid-dragging * {
 }
 
 .favourite-button.active:hover {
-  filter: drop-shadow(0 4px 12px rgba(226, 71, 97, 0.7));
+  filter: drop-shadow(0 4px 12px color-mix(in oklab, var(--accent-strong) 70%, transparent));
   transform: translateY(2px);
 }
 
@@ -2209,16 +2220,17 @@ body.grid-dragging * {
   width: 100%;
   flex-shrink: 0;
   overflow: hidden;
-  background: #090a0e;
+  background: var(--bg-detail-cover-fade);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
 .detail-sheet {
   position: relative;
-  margin-top: 0;
-  border-top: 1px solid var(--line);
+  margin-top: -14px;
+  z-index: 2;
+  border-top: 0;
   border-radius: 0;
-  background: var(--bg-detail-cover-fade);
+  background: transparent;
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
@@ -2229,7 +2241,7 @@ body.grid-dragging * {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px var(--space-4) 6px;
+  padding: 6px var(--space-4) 8px;
 }
 
 .detail-title-main {
@@ -2242,10 +2254,11 @@ body.grid-dragging * {
   padding: 0;
   color: var(--text);
   font-family: var(--font-display);
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: 0.005em;
+  line-height: 1.12;
+  letter-spacing: 0.01em;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.72);
   font-variant-numeric: lining-nums;
   font-feature-settings: "lnum" 1;
   overflow-wrap: anywhere;
@@ -2420,7 +2433,7 @@ body.grid-dragging * {
 }
 
 .detail-panel .launch-button.running {
-  background: rgba(30, 10, 15, 0.92);
+  background: var(--accent-soft-2);
   border-color: var(--accent);
   color: #fff;
   cursor: default;
@@ -2471,7 +2484,7 @@ body.grid-dragging * {
 }
 
 .detail-panel .detail-more-menu .dropdown-item:hover:not(:disabled) {
-  background: rgba(155, 27, 48, 0.22);
+  background: color-mix(in oklab, var(--accent) 22%, transparent);
   color: #fff;
 }
 
@@ -2496,7 +2509,7 @@ body.grid-dragging * {
   margin: 0;
   overflow: hidden;
   border-radius: inherit;
-  background: var(--bg-panel-fade);
+  background: transparent;
 }
 
 .detail-cover {
@@ -2508,6 +2521,8 @@ body.grid-dragging * {
   border-radius: inherit;
   object-fit: cover;
   object-position: center;
+  -webkit-mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
 }
 
 .detail-cover-placeholder {
@@ -2541,7 +2556,7 @@ body.grid-dragging * {
   place-items: center;
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: var(--radius-sm);
-  background: rgba(8, 9, 14, 0.88);
+  background: color-mix(in oklab, var(--bg-panel-solid) 86%, transparent);
   color: rgba(240, 240, 244, 0.90);
   font-size: 13px;
   line-height: 1;
@@ -2557,7 +2572,7 @@ body.grid-dragging * {
 }
 
 .detail-panel .cover-action-button.active {
-  background: rgba(30, 10, 15, 0.9);
+  background: var(--accent-soft-2);
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -2607,7 +2622,7 @@ select option {
 }
 
 .launch-button {
-  background: linear-gradient(135deg, #801528 0%, #5e0e1d 100%);
+  background: var(--btn-primary-bg);
   border: 1px solid rgba(255, 255, 255, 0.10);
   color: rgba(244, 240, 242, 0.92);
   font-weight: 600;
@@ -2617,14 +2632,14 @@ select option {
 }
 
 .launch-button:hover:not(:disabled) {
-  background: linear-gradient(135deg, #b8243c 0%, #961a2e 100%);
-  border-color: rgba(255, 210, 218, 0.26);
+  background: var(--btn-primary-hover-bg);
+  border-color: var(--btn-primary-hover-border);
   color: #fff;
-  box-shadow: 0 6px 20px rgba(130, 18, 38, 0.38);
+  box-shadow: 0 6px 20px var(--btn-primary-hover-shadow);
 }
 
 .launch-button:active:not(:disabled) {
-  background: linear-gradient(135deg, #6b1121 0%, #520c19 100%);
+  background: var(--btn-primary-active-bg);
 }
 
 .detail-panel,
@@ -2843,7 +2858,7 @@ select option {
 
 .route-item.active {
   border-color: var(--accent);
-  background: rgba(155, 27, 48, 0.08);
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
 }
 
 .route-checkbox,
@@ -3181,7 +3196,7 @@ select option {
   height: 38px;
   padding: 0 14px;
   font-size: 13px;
-  background: rgba(14, 15, 22, 0.85);
+  background: var(--bg-input);
 }
 
 .setting-item-actions .fp-button:hover:not(:disabled) {
@@ -3245,15 +3260,15 @@ select option {
 }
 
 .settings-confirm-proceed {
-  background: linear-gradient(135deg, #801528 0%, #5e0e1d 100%);
+  background: var(--btn-primary-bg);
   border: 1px solid rgba(255, 255, 255, 0.10);
   color: rgba(244, 240, 242, 0.92);
   font-weight: 600;
 }
 
 .settings-confirm-proceed:hover:not(:disabled) {
-  background: linear-gradient(135deg, #b8243c 0%, #961a2e 100%);
-  border-color: rgba(255, 210, 218, 0.26);
+  background: var(--btn-primary-hover-bg);
+  border-color: var(--btn-primary-hover-border);
   color: #fff;
 }
 
@@ -3303,7 +3318,7 @@ select option {
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-left: 3px solid var(--accent);
-  background: rgba(16, 18, 26, 0.96);
+  background: var(--bg-panel-solid);
   color: var(--text);
   font-size: 13px;
   line-height: 1.4;
@@ -3328,7 +3343,7 @@ select option {
 }
 
 .toast-banner.info {
-  border-left-color: #b8243c;
+  border-left-color: var(--accent-strong);
 }
 
 .toast-banner.warning {
@@ -3336,7 +3351,7 @@ select option {
 }
 
 .toast-banner.error {
-  border-left-color: #e24761;
+  border-left-color: var(--danger);
 }
 
 .toast-message {
@@ -3394,7 +3409,7 @@ select option {
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
-  background: #0e0f17;
+  background: var(--bg-panel-solid);
   user-select: none;
 }
 
@@ -3492,7 +3507,7 @@ select option {
 
 .vndb-result-card.loaded {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgba(120, 18, 36, 0.28);
+  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px var(--accent-card-shadow);
 }
 
 .vndb-result-card.in-library {
@@ -3750,7 +3765,7 @@ select option {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  background: #14151e;
+  background: var(--bg-panel-solid);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: var(--radius-md);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.85);
@@ -3777,7 +3792,7 @@ select option {
 }
 
 .card-context-item:hover:not(:disabled) {
-  background: rgba(155, 27, 48, 0.24);
+  background: color-mix(in oklab, var(--accent) 24%, transparent);
   color: #fff;
 }
 
@@ -3827,7 +3842,7 @@ select option {
 }
 
 .crystal-rating-picker:hover {
-  border-color: rgba(155, 27, 48, 0.55);
+  border-color: var(--accent-focus-ring);
 }
 
 .crystal-rating-picker.compact {
@@ -3868,7 +3883,7 @@ select option {
 }
 
 .crystal-slot.active .yakata-crystal-svg {
-  filter: drop-shadow(0 0 6px rgba(226, 71, 97, 0.36));
+  filter: drop-shadow(0 0 6px var(--accent-glow));
 }
 
 .crystal-slot:hover {
@@ -3985,6 +4000,7 @@ label.checkbox-row {
 }
 
 .vn-card:hover .nsfw-blur,
+.vn-list-row:hover .nsfw-blur,
 .detail-cover-stage:hover .nsfw-blur,
 .vndb-result-cover-frame:hover .nsfw-blur,
 .add-vn-thumb-picker:hover .nsfw-blur {
@@ -4068,7 +4084,7 @@ label.checkbox-row {
   font-weight: 600;
   letter-spacing: 0.01em;
   border-radius: var(--radius-sm);
-  background: rgba(20, 12, 16, 0.82);
+  background: var(--bg-panel-strong);
   color: var(--text);
   border: 1px solid var(--line-strong);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
@@ -4077,10 +4093,10 @@ label.checkbox-row {
 }
 
 .empty-library-mode .library-empty-button:hover:not(:disabled) {
-  background: linear-gradient(135deg, #b8243c 0%, #961a2e 100%);
-  border-color: rgba(255, 210, 218, 0.26);
+  background: var(--btn-primary-hover-bg);
+  border-color: var(--btn-primary-hover-border);
   color: #fff;
-  box-shadow: 0 6px 20px rgba(130, 18, 38, 0.38);
+  box-shadow: 0 6px 20px var(--btn-primary-hover-shadow);
 }
 
 .library-empty-links {
@@ -4193,7 +4209,7 @@ label.checkbox-row {
   font-size: 13px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: rgba(14, 15, 22, 0.85);
+  background: var(--bg-input);
   color: var(--text);
 }
 
@@ -4226,21 +4242,21 @@ label.checkbox-row {
 }
 
 .add-session-save-btn {
-  background: linear-gradient(135deg, #801528 0%, #5e0e1d 100%);
+  background: var(--btn-primary-bg);
   border: 1px solid rgba(255, 255, 255, 0.10);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.48);
   color: rgba(244, 240, 242, 0.92);
 }
 
 .add-session-save-btn:hover:not(:disabled) {
-  background: linear-gradient(135deg, #b8243c 0%, #961a2e 100%);
-  border-color: rgba(255, 210, 218, 0.26);
+  background: var(--btn-primary-hover-bg);
+  border-color: var(--btn-primary-hover-border);
   color: #fff;
-  box-shadow: 0 6px 20px rgba(130, 18, 38, 0.38);
+  box-shadow: 0 6px 20px var(--btn-primary-hover-shadow);
 }
 
 .add-session-save-btn:active {
-  background: linear-gradient(135deg, #6b1121 0%, #520c19 100%);
+  background: var(--btn-primary-active-bg);
   transform: translateY(0);
 }
 
@@ -4322,6 +4338,199 @@ label.checkbox-row {
 .session-delete-button:hover {
   background: var(--danger-bg-hover);
   color: var(--danger);
+}
+
+/* Adaptive wallpaper logo tint & translucent panel mode */
+.logo-image {
+  filter: var(--logo-theme-filter, none);
+  transition: filter 0.25s ease;
+}
+
+.app-frame.translucent-panels {
+  --bg-detail-cover-fade: transparent;
+}
+
+.app-frame.translucent-panels .sidebar {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+}
+
+.app-frame.translucent-panels .sidebar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in oklab, var(--bg-panel-solid) 28%, transparent);
+  backdrop-filter: blur(18px) saturate(1.45);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.05);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.app-frame.translucent-panels .detail-panel,
+.app-frame.translucent-panels .empty-detail-panel {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 24px 80px var(--shadow-detail),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.app-frame.translucent-panels .detail-panel::before,
+.app-frame.translucent-panels .empty-detail-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--bg-panel-solid) 30%, transparent);
+  backdrop-filter: blur(20px) saturate(1.45);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.app-frame.translucent-panels .detail-tabs {
+  background: color-mix(in oklab, var(--bg-panel-solid) 42%, transparent);
+  backdrop-filter: blur(16px) saturate(1.35);
+}
+
+.app-frame.translucent-panels .vn-card {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.app-frame.translucent-panels .vn-card.collection-card::before {
+  background: color-mix(in oklab, var(--bg-card-surface) 40%, transparent);
+}
+
+.app-frame.translucent-panels .vn-card.collection-card::after {
+  background: color-mix(in oklab, var(--bg-card-surface) 28%, transparent);
+}
+
+.app-frame.translucent-panels .vn-card-info {
+  background: color-mix(in oklab, var(--bg-card-surface) 38%, transparent);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.app-frame.translucent-panels .vn-list-row {
+  background: color-mix(in oklab, var(--bg-card-surface) 36%, transparent);
+}
+
+.app-frame.translucent-panels .vn-list-row:hover {
+  background: color-mix(in oklab, var(--bg-card-surface) 52%, transparent);
+}
+
+.app-frame.translucent-panels .vn-list-row.selected {
+  background: color-mix(in oklab, var(--accent) 24%, color-mix(in oklab, var(--bg-card-surface) 48%, transparent));
+}
+
+.app-frame.translucent-panels .add-vn-modal {
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--radius-lg);
+}
+
+.app-frame.translucent-panels .add-vn-modal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--bg-panel-solid) 54%, transparent);
+  backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.app-frame.translucent-panels .add-vn-panel {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.app-frame.translucent-panels .collection-modal {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.app-frame.translucent-panels .collection-modal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--bg-panel-solid) 54%, transparent);
+  backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.app-frame.translucent-panels .dropdown-menu,
+.app-frame.translucent-panels .card-context-menu,
+.app-frame.translucent-panels .toast-banner {
+  background: color-mix(in oklab, var(--bg-panel-solid) 60%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.app-frame.translucent-panels .win-titlebar {
+  background: color-mix(in oklab, var(--bg-panel-solid) 30%, transparent);
+  backdrop-filter: blur(16px) saturate(1.4);
+}
+
+.app-frame.translucent-panels .library-topbar {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+}
+
+.app-frame.translucent-panels .library-topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in oklab, var(--bg-panel-solid) 30%, transparent);
+  backdrop-filter: blur(16px) saturate(1.4);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.app-frame.translucent-panels .library-topbar .search-input,
+.app-frame.translucent-panels .library-topbar .dropdown-trigger,
+.app-frame.translucent-panels .topbar-sort-direction-btn,
+.app-frame.translucent-panels .topbar-view-toggle,
+.app-frame.translucent-panels .topbar-add-button,
+.app-frame.translucent-panels .setting-text-input,
+.app-frame.translucent-panels .setting-item-actions .fp-button {
+  background: color-mix(in oklab, var(--bg-input) 42%, transparent);
+  backdrop-filter: blur(12px) saturate(1.35);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+.app-frame.translucent-panels .setting-item-actions .fp-button:hover:not(:disabled),
+.app-frame.translucent-panels .topbar-add-button:hover,
+.app-frame.translucent-panels .topbar-sort-direction-btn:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 26%, color-mix(in oklab, var(--bg-input) 46%, transparent));
+}
+
+.app-frame.translucent-panels .detail-cover-stage {
+  background: transparent;
+}
+
+.app-frame.translucent-panels .route-item,
+.app-frame.translucent-panels .history-session-item,
+.app-frame.translucent-panels .playtime-summary > div {
+  background: color-mix(in oklab, var(--bg-panel-solid) 42%, transparent);
+}
+
+.app-frame.translucent-panels .empty-library-mode .library-empty-state {
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in oklab, var(--bg-panel-solid) 64%, transparent) 0%,
+    color-mix(in oklab, var(--bg-panel-solid) 26%, transparent) 55%,
+    transparent 80%
+  );
 }
 
 @media (prefers-reduced-motion: reduce) {

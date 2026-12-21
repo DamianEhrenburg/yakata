@@ -12,6 +12,8 @@ pub fn SettingsView(
     discord_custom_cover_url: String,
     data_dir_text: String,
     custom_background_path: Option<String>,
+    adapt_theme_to_wallpaper: bool,
+    translucent_panels: bool,
     leproc_path: Option<String>,
     detected_leproc_path: Option<String>,
     blur_nsfw: bool,
@@ -27,6 +29,8 @@ pub fn SettingsView(
     on_discord_show_active_route_change: EventHandler<bool>,
     on_discord_custom_cover_url_change: EventHandler<String>,
     on_custom_background_path_change: EventHandler<Option<String>>,
+    on_adapt_theme_change: EventHandler<bool>,
+    on_translucent_panels_change: EventHandler<bool>,
     on_leproc_path_change: EventHandler<Option<String>>,
     on_blur_nsfw_change: EventHandler<bool>,
     on_vndb_token_change: EventHandler<String>,
@@ -178,6 +182,36 @@ pub fn SettingsView(
                                     "Reset"
                                 }
                             }
+                        }
+                    }
+
+                    label { class: "setting-item-row setting-toggle-row",
+                        div { class: "setting-item-copy",
+                            span { class: "setting-item-title", "Adapt theme to wallpaper" }
+                            span { class: "setting-help", "Match accent colors to your wallpaper" }
+                        }
+                        input {
+                            class: "setting-checkbox",
+                            r#type: "checkbox",
+                            checked: adapt_theme_to_wallpaper,
+                            onchange: move |event| {
+                                on_adapt_theme_change.call(event.checked());
+                            },
+                        }
+                    }
+
+                    label { class: "setting-item-row setting-toggle-row",
+                        div { class: "setting-item-copy",
+                            span { class: "setting-item-title", "Translucent panels" }
+                            span { class: "setting-help", "Show wallpaper through panels and cards" }
+                        }
+                        input {
+                            class: "setting-checkbox",
+                            r#type: "checkbox",
+                            checked: translucent_panels,
+                            onchange: move |event| {
+                                on_translucent_panels_change.call(event.checked());
+                            },
                         }
                     }
 

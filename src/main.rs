@@ -6,6 +6,7 @@ mod logs;
 mod models;
 mod storage;
 mod system;
+mod theme;
 mod updater;
 mod views;
 mod vn_markup;
@@ -32,6 +33,7 @@ use storage::{
     save_settings,
 };
 use system::{is_flatpak_document_portal_path, open_folder, percent_decode, umu_launcher_is_available};
+use theme::{AdaptiveTheme, extract_wallpaper_theme};
 use updater::UpdateState;
 use views::{
     AddTab, AddVnForm, DetailView, Dropdown, DropdownOption, LibraryCardItem, LibraryView, NewVN,
@@ -275,14 +277,21 @@ fn DisplayFontStyle() -> Element {
 }
 
 #[component]
-fn BackgroundStyle(custom_path: Option<String>) -> Element {
+fn BackgroundStyle(
+    custom_path: Option<String>,
+    adaptive_theme: Option<AdaptiveTheme>,
+) -> Element {
     let bg_style = match custom_path.as_deref().and_then(local_path_to_asset_url) {
         Some(url) => format!("--app-bg-image: url('{url}');"),
         None => format!("--app-bg-image: url('{BG_IMAGE}');"),
     };
+    let theme_vars = adaptive_theme
+        .as_ref()
+        .map(AdaptiveTheme::to_css_vars)
+        .unwrap_or_default();
     rsx! {
         style {
-            r#".app-frame {{ {bg_style} }}"#
+            r#":root, .app-frame {{ {theme_vars} }} .app-frame {{ {bg_style} }}"#
         }
     }
 }
@@ -339,6 +348,38 @@ fn App() -> Element {
     let selected_tag = selected_tag_filter.read().clone();
 
     let mut settings = use_signal(move || saved_settings);
+    let mut adaptive_theme = use_signal(|| None::<AdaptiveTheme>);
+    let mut theme_extract_token = use_signal(|| 0u64);
+
+    let theme_source = use_memo(move || {
+        let s = settings.read();
+        if s.adapt_theme_to_wallpaper {
+            s.custom_background_path.clone()
+        } else {
+            None
+        }
+    });
+
+    use_effect(move || {
+        let source = theme_source.read().clone();
+        let token = theme_extract_token.peek().wrapping_add(1);
+        theme_extract_token.set(token);
+        let Some(path) = source else {
+            adaptive_theme.set(None);
+            return;
+        };
+        spawn(async move {
+            let extracted = tokio::task::spawn_blocking(move || {
+                extract_wallpaper_theme(std::path::Path::new(&path))
+            })
+            .await
+            .ok()
+            .flatten();
+            if *theme_extract_token.peek() == token {
+                adaptive_theme.set(extracted);
+            }
+        });
+    });
 
     let mut search_query = use_signal(String::new);
     let mut debounced_search_query = use_signal(String::new);
@@ -709,15 +750,22 @@ fn App() -> Element {
     let vndb_sync_tx_status = vndb_auto_sync_tx.clone();
     let vndb_sync_tx_rating = vndb_auto_sync_tx;
 
+    let frame_class = if settings.read().translucent_panels {
+        "app-frame translucent-panels"
+    } else {
+        "app-frame"
+    };
+
     rsx! {
         document::Link { rel: "stylesheet", href: MAIN_CSS }
         DisplayFontStyle {}
         BackgroundStyle {
             custom_path: settings.read().custom_background_path.clone(),
+            adaptive_theme: adaptive_theme.read().clone(),
         }
 
         main {
-            class: "app-frame",
+            class: "{frame_class}",
             tabindex: "-1",
             ondragover: move |evt| {
                 evt.prevent_default();
@@ -2046,6 +2094,8 @@ fn App() -> Element {
                             discord_custom_cover_url: settings.read().discord_custom_cover_url.clone(),
                             data_dir_text,
                             custom_background_path: settings.read().custom_background_path.clone(),
+                            adapt_theme_to_wallpaper: settings.read().adapt_theme_to_wallpaper,
+                            translucent_panels: settings.read().translucent_panels,
                             leproc_path: settings.read().leproc_path.clone(),
                             detected_leproc_path: detected_leproc_path.clone(),
                             blur_nsfw: settings.read().blur_nsfw,
@@ -2099,6 +2149,16 @@ fn App() -> Element {
                                 save_settings_or_log(&settings);
                                 let next_rev = *cache_stats_rev.peek() + 1;
                                 cache_stats_rev.set(next_rev);
+                            },
+
+                            on_adapt_theme_change: move |enabled| {
+                                settings.write().adapt_theme_to_wallpaper = enabled;
+                                save_settings_or_log(&settings);
+                            },
+
+                            on_translucent_panels_change: move |enabled| {
+                                settings.write().translucent_panels = enabled;
+                                save_settings_or_log(&settings);
                             },
 
                             on_leproc_path_change: move |path| {
