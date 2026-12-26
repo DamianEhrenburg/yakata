@@ -1,7 +1,7 @@
 use crate::models::{LaunchMode, NovelStatus};
 use crate::views::dropdown::{Dropdown, DropdownOption};
 use crate::views::icons::{
-    CloseIcon, CrystalRatingPicker, PlusIcon, ScoreCrystalBadgeIcon, SortArrowIcon,
+    ChevronDownIcon, CloseIcon, CrystalRatingPicker, PlusIcon, ScoreCrystalBadgeIcon, SortArrowIcon,
 };
 use crate::views::{
     PendingAddPayload, ScannedGameFolder, collect_dropped_batch, extract_dropped_paths,
@@ -679,7 +679,10 @@ pub fn AddVnForm(
 
                         details { class: "add-vn-details",
                             summary { class: "add-vn-details-summary",
-                                span { class: "add-vn-details-title", "Tags, description & custom cover" }
+                                span { class: "add-vn-details-title",
+                                    ChevronDownIcon { open: false, size: 13, collapsed_right: true }
+                                    span { "Tags, description & custom cover" }
+                                }
                                 span { class: "add-vn-details-hint", "Optional" }
                             }
                             div { class: "add-vn-details-body",

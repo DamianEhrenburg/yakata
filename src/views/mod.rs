@@ -1,14 +1,16 @@
 pub mod add_vn;
+pub mod collection_modal;
 pub mod detail;
 pub mod dropdown;
 pub mod icons;
 pub mod library;
 pub mod settings;
 pub use add_vn::{AddTab, AddVnForm, NewVN};
+pub use collection_modal::{CollectionModal, CollectionSavePayload};
 pub use detail::DetailView;
 pub use dropdown::{Dropdown, DropdownOption};
 pub use crate::covers::{invalidate_cover_cache, local_path_to_asset_url};
-pub use library::{LibraryCardItem, LibraryView};
+pub use library::{CollectionCardItem, LibraryCardItem, LibraryEntry, LibraryView};
 pub use settings::SettingsView;
 
 use crate::models::LaunchMode;

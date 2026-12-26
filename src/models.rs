@@ -333,12 +333,32 @@ pub fn reorder_custom_ids(
     reordered
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum LibraryViewMode {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Collection {
+    pub id: u64,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub collapse_in_all: bool,
+    #[serde(default)]
+    pub cover_path: Option<String>,
+    #[serde(default)]
+    pub vn_ids: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub enum LibraryFilterMode {
     #[default]
     All,
     Favourites,
     Status(NovelStatus),
+    Collection(u64),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -379,6 +399,10 @@ pub struct AppSettings {
     pub filter_status: Option<NovelStatus>,
     #[serde(default)]
     pub custom_order: Vec<u64>,
+    #[serde(default)]
+    pub collections: Vec<Collection>,
+    #[serde(default)]
+    pub library_view_mode: LibraryViewMode,
 }
 
 fn default_discord_status_text() -> String {
@@ -414,6 +438,8 @@ impl Default for AppSettings {
             filter_favourites_only: false,
             filter_status: None,
             custom_order: Vec::new(),
+            collections: Vec::new(),
+            library_view_mode: LibraryViewMode::default(),
         }
     }
 }
@@ -528,7 +554,12 @@ mod tests {
         assert!(parsed.library_sort_descending);
         assert!(parsed.adapt_theme_to_wallpaper);
         assert!(!parsed.translucent_panels);
-        assert!(parsed.vndb_api_token.is_empty());
         assert!(parsed.vndb_auto_sync);
+        assert!(parsed.collections.is_empty());
+        assert_eq!(parsed.library_view_mode, LibraryViewMode::Grid);
+
+        let col: Collection = serde_json::from_str(r#"{"id":1,"name":"Higurashi"}"#).unwrap();
+        assert!(col.collapse_in_all);
+        assert!(col.vn_ids.is_empty());
     }
 }

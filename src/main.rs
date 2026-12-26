@@ -24,9 +24,9 @@ use launcher::{LaunchOptions, ToolLaunch, launch_executable, launch_steam_tool, 
 
 use logs::{launch_logs_dir, new_launch_log_path, update_latest_launch_log};
 use models::{
-    AppNotification, AppSettings, LaunchMode, LibraryFilterMode, LibrarySortMode,
-    NotificationLevel, NovelStatus, PlaySession, StoryRoute, VisualNovel, default_umu_game_id,
-    reorder_custom_ids,
+    AppNotification, AppSettings, Collection, LaunchMode, LibraryFilterMode, LibrarySortMode,
+    LibraryViewMode, NotificationLevel, NovelStatus, PlaySession, StoryRoute, VisualNovel,
+    default_umu_game_id, reorder_custom_ids,
 };
 use storage::{
     yakata_data_dir, load_library, load_settings, save_library,
@@ -36,10 +36,14 @@ use system::{is_flatpak_document_portal_path, open_folder, percent_decode, umu_l
 use theme::{AdaptiveTheme, extract_wallpaper_theme};
 use updater::UpdateState;
 use views::{
-    AddTab, AddVnForm, DetailView, Dropdown, DropdownOption, LibraryCardItem, LibraryView, NewVN,
+    AddTab, AddVnForm, CollectionCardItem, CollectionModal, CollectionSavePayload, DetailView,
+    Dropdown, DropdownOption, LibraryCardItem, LibraryEntry, LibraryView, NewVN,
     PendingAddPayload, SettingsView, collect_dropped_batch, extract_dropped_paths,
     invalidate_cover_cache, local_path_to_asset_url,
-    icons::{BookmarkActionIcon, CloseIcon, PlusIcon, SortArrowIcon, WindowCloseIcon, WindowMaxIcon, WindowMinIcon},
+    icons::{
+        ArrowLeftIcon, BookmarkActionIcon, ChevronDownIcon, CloseIcon, GridViewIcon, ListViewIcon,
+        PlusIcon, SortArrowIcon, StackIcon, WindowCloseIcon, WindowMaxIcon, WindowMinIcon,
+    },
 };
 
 use chrono::Utc;
@@ -342,6 +346,7 @@ fn App() -> Element {
 
     let saved_library_sort_mode = saved_settings.library_sort_mode.clone();
     let saved_sort_descending = saved_settings.library_sort_descending;
+    let saved_view_mode = saved_settings.library_view_mode;
     let saved_shelf = initial_shelf_from_settings(&saved_settings);
 
     let mut selected_tag_filter = use_signal(|| None::<String>);
@@ -387,11 +392,15 @@ fn App() -> Element {
     let mut show_add_form = use_signal(|| false);
     let mut add_initial_tab = use_signal(|| AddTab::Single);
     let mut pending_add_drop = use_signal(|| None::<PendingAddPayload>);
+    let mut collection_modal_state = use_signal(|| None::<(Option<Collection>, Vec<u64>)>);
+    let mut collections_expanded = use_signal(|| true);
 
     let mut library_sort_mode = use_signal(|| saved_library_sort_mode);
     let selected_sort_mode = library_sort_mode.read().clone();
     let mut sort_descending = use_signal(|| saved_sort_descending);
     let is_sort_descending = *sort_descending.read();
+    let mut library_view_mode = use_signal(|| saved_view_mode);
+    let current_view_mode = *library_view_mode.read();
 
     let active_shelf = use_signal(|| saved_shelf);
     let current_shelf = active_shelf.read().clone();
@@ -407,9 +416,11 @@ fn App() -> Element {
 
     let cached_cover_stats = use_memo(move || {
         let _ = *cache_stats_rev.read();
+        let s = settings.peek();
         let active_paths = collect_active_cover_paths(
             &vns.peek(),
-            settings.peek().custom_background_path.as_deref(),
+            s.custom_background_path.as_deref(),
+            &s.collections,
         );
         cover_cache_stats(&active_paths)
     });
@@ -653,50 +664,64 @@ fn App() -> Element {
         (total, favs, statuses, tags)
     });
 
-    let filtered_cards = use_memo(move || {
+    let filtered_entries = use_memo(move || {
         let search_text = debounced_search_query.read().to_lowercase();
         let current_shelf = active_shelf.read().clone();
         let selected_tag = selected_tag_filter.read().clone();
         let sort_mode = library_sort_mode.read().clone();
         let is_desc = *sort_descending.read();
-        let custom_order = settings.read().custom_order.clone();
+        let settings_guard = settings.read();
+        let custom_order = settings_guard.custom_order.clone();
+        let collections = settings_guard.collections.clone();
+        drop(settings_guard);
 
         let vns_guard = vns.read();
         let mut matched: Vec<&VisualNovel> = vns_guard
             .iter()
-            .filter(|vn| matches_library_filters(vn, &search_text, &current_shelf, selected_tag.as_deref()))
+            .filter(|vn| {
+                matches_library_filters(
+                    vn,
+                    &search_text,
+                    &current_shelf,
+                    selected_tag.as_deref(),
+                    &collections,
+                )
+            })
             .collect();
         sort_vns_slice(&mut matched, &sort_mode, is_desc, &custom_order);
-        matched
-            .into_iter()
-            .map(|vn| LibraryCardItem {
-                id: vn.id,
-                title: vn.title.clone(),
-                cover_url: vn.cover_url.clone(),
-                cover_path: vn.cover_path.clone(),
-                is_favourite: vn.is_favourite,
-                rating: vn.rating,
-                effective_nsfw: vn.effective_nsfw(),
-                is_completed: vn.status == Some(NovelStatus::Completed),
-                has_folder: vn
-                    .game_folder
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty())
-                    || vn
-                        .executable_path
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty())
-                    || (vn.launch_mode == LaunchMode::Steam && vn.steam_app_id.is_some()),
-            })
-            .collect::<Vec<_>>()
+
+        let collapse_collections = current_shelf == LibraryFilterMode::All
+            && search_text.trim().is_empty()
+            && selected_tag.is_none();
+        let entries = build_library_entries(&matched, &collections, collapse_collections);
+        (entries, matched.len())
     });
 
     let (total_vns_count, fav_vns_count, status_counts, available_tags) =
         library_summary.read().clone();
-    let cards = filtered_cards.read().clone();
-    let is_filtered_empty = cards.is_empty();
+    let (entries, matched_novels_count) = filtered_entries.read().clone();
+    let is_filtered_empty = entries.is_empty();
     let is_add_open = *show_add_form.read();
-    let shelf_heading = shelf_title(&current_shelf).to_string();
+    let is_collection_modal_open = collection_modal_state.read().is_some();
+    let is_any_modal_open = is_add_open || is_collection_modal_open;
+    let collections_snapshot = settings.read().collections.clone();
+    let valid_vn_ids_set: HashSet<u64> = vns.read().iter().map(|vn| vn.id).collect();
+    let sidebar_collections: Vec<(u64, String, usize)> = collections_snapshot
+        .iter()
+        .map(|col| {
+            let count = col
+                .vn_ids
+                .iter()
+                .filter(|id| valid_vn_ids_set.contains(id))
+                .count();
+            (col.id, col.name.clone(), count)
+        })
+        .collect();
+    let active_collection_id = match current_shelf {
+        LibraryFilterMode::Collection(cid) => Some(cid),
+        _ => None,
+    };
+    let shelf_heading = shelf_title(&current_shelf, &collections_snapshot);
 
     let desktop = dioxus::desktop::window();
     let drag_win = desktop.clone();
@@ -772,7 +797,10 @@ fn App() -> Element {
             },
             ondrop: move |evt| {
                 evt.prevent_default();
-                if *show_add_form.read() || *current_view.read() != AppView::Library {
+                if *show_add_form.read()
+                    || collection_modal_state.read().is_some()
+                    || *current_view.read() != AppView::Library
+                {
                     return;
                 }
                 let batch = collect_dropped_batch(&extract_dropped_paths(&evt));
@@ -792,7 +820,10 @@ fn App() -> Element {
                     || evt.modifiers().contains(Modifiers::META);
                 if mod_pressed && evt.code() == Code::KeyF {
                     evt.prevent_default();
-                    if *show_add_form.read() || vns.read().is_empty() {
+                    if *show_add_form.read()
+                        || collection_modal_state.read().is_some()
+                        || vns.read().is_empty()
+                    {
                         return;
                     }
                     if *current_view.read() != AppView::Library {
@@ -805,6 +836,8 @@ fn App() -> Element {
                     } else {
                         focus_search_pending.set(true);
                     }
+                } else if evt.key() == Key::Escape && collection_modal_state.read().is_some() {
+                    collection_modal_state.set(None);
                 } else if evt.key() == Key::Escape && *show_add_form.read() {
                     show_add_form.set(false);
                     pending_add_drop.set(None);
@@ -894,7 +927,7 @@ fn App() -> Element {
 
             div {
                 class: "app-body",
-                inert: if is_add_open { Some("") } else { None::<&str> },
+                inert: if is_any_modal_open { Some("") } else { None::<&str> },
 
                 aside { class: "sidebar",
 
@@ -973,6 +1006,80 @@ fn App() -> Element {
                                 }
                             }
                         }
+                        div { class: "sidebar-divider" }
+                        {
+                            let has_collections = !sidebar_collections.is_empty();
+                            rsx! {
+                                div { class: "sidebar-collections-header",
+                                    button {
+                                        class: "sidebar-collections-toggle",
+                                        r#type: "button",
+                                        aria_expanded: if *collections_expanded.read() { "true" } else { "false" },
+                                        onclick: move |_| {
+                                            if has_collections {
+                                                collections_expanded.toggle();
+                                            } else {
+                                                collection_modal_state.set(Some((None, Vec::new())));
+                                            }
+                                        },
+                                        span { class: "sidebar-section-label", "Collections" }
+                                        if has_collections {
+                                            span { class: "sidebar-section-chevron",
+                                                ChevronDownIcon {
+                                                    open: *collections_expanded.read(),
+                                                    size: 13,
+                                                    collapsed_right: true,
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "sidebar-add-col-btn",
+                                        r#type: "button",
+                                        "data-tooltip": "New collection",
+                                        "data-tooltip-align": "right",
+                                        aria_label: "New collection",
+                                        onclick: move |_| {
+                                            collection_modal_state.set(Some((None, Vec::new())));
+                                        },
+                                        PlusIcon { size: 12 }
+                                    }
+                                }
+                            }
+                        }
+                        if *collections_expanded.read() {
+                            for (col_id, col_name, col_count) in sidebar_collections.iter().cloned() {
+                                {
+                                    let is_col_active = selected_view == AppView::Library
+                                        && current_shelf == LibraryFilterMode::Collection(col_id);
+                                    rsx! {
+                                        button {
+                                            key: "col-{col_id}",
+                                            class: if is_col_active {
+                                                "nav-item shelf-item active"
+                                            } else {
+                                                "nav-item shelf-item"
+                                            },
+                                            onclick: move |_| {
+                                                apply_shelf_selection(
+                                                    LibraryFilterMode::Collection(col_id),
+                                                    current_view,
+                                                    active_shelf,
+                                                    settings,
+                                                );
+                                            },
+                                            span { class: "shelf-label shelf-label-with-icon",
+                                                span { class: "shelf-bookmark-icon",
+                                                    StackIcon { size: 12 }
+                                                }
+                                                span { class: "shelf-name-text", "{col_name}" }
+                                            }
+                                            span { class: "shelf-count", "{col_count}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     div { class: "sidebar-bottom",
@@ -997,7 +1104,9 @@ fn App() -> Element {
                                         button {
                                             class: "sidebar-update-item",
                                             disabled: is_busy,
-                                            title: "Download and install {tag}",
+                                            "data-tooltip": "Download and install {tag}",
+                                            "data-tooltip-pos": "top",
+                                            "data-tooltip-align": "left",
                                             onclick: move |_| {
                                                 start_release_install(
                                                     click_tag.clone(),
@@ -1100,8 +1209,12 @@ fn App() -> Element {
                                             class: "topbar-sort-direction-btn",
                                             r#type: "button",
                                             disabled: selected_sort_mode == LibrarySortMode::Custom,
-                                            title: if selected_sort_mode == LibrarySortMode::Custom {
-                                                "Drag cards to reorder"
+                                            "data-tooltip": if selected_sort_mode == LibrarySortMode::Custom {
+                                                if current_view_mode == LibraryViewMode::Grid {
+                                                    "Drag cards to reorder"
+                                                } else {
+                                                    "Switch to Grid view to reorder"
+                                                }
                                             } else if is_sort_descending {
                                                 "Sort descending"
                                             } else {
@@ -1149,12 +1262,59 @@ fn App() -> Element {
                                         }
                                     }
 
+                                    div {
+                                        class: "topbar-view-toggle",
+                                        role: "group",
+                                        aria_label: "Library view",
+                                        button {
+                                            class: if current_view_mode == LibraryViewMode::Grid {
+                                                "topbar-view-btn active"
+                                            } else {
+                                                "topbar-view-btn"
+                                            },
+                                            r#type: "button",
+                                            "data-tooltip": "Grid view",
+                                            aria_label: "Grid view",
+                                            aria_pressed: if current_view_mode == LibraryViewMode::Grid { "true" } else { "false" },
+                                            onclick: move |_| {
+                                                if *library_view_mode.peek() != LibraryViewMode::Grid {
+                                                    library_view_mode.set(LibraryViewMode::Grid);
+                                                    settings.write().library_view_mode = LibraryViewMode::Grid;
+                                                    save_settings_or_log(&settings);
+                                                    reset_library_scroll();
+                                                }
+                                            },
+                                            GridViewIcon { size: 14 }
+                                        }
+                                        button {
+                                            class: if current_view_mode == LibraryViewMode::List {
+                                                "topbar-view-btn active"
+                                            } else {
+                                                "topbar-view-btn"
+                                            },
+                                            r#type: "button",
+                                            "data-tooltip": "List view",
+                                            "data-tooltip-align": "right",
+                                            aria_label: "List view",
+                                            aria_pressed: if current_view_mode == LibraryViewMode::List { "true" } else { "false" },
+                                            onclick: move |_| {
+                                                if *library_view_mode.peek() != LibraryViewMode::List {
+                                                    library_view_mode.set(LibraryViewMode::List);
+                                                    settings.write().library_view_mode = LibraryViewMode::List;
+                                                    save_settings_or_log(&settings);
+                                                    reset_library_scroll();
+                                                }
+                                            },
+                                            ListViewIcon { size: 14 }
+                                        }
+                                    }
+
                                     span { class: "topbar-divider", "aria-hidden": "true" }
 
                                     button {
                                         class: "topbar-add-button",
                                         r#type: "button",
-                                        title: "Add visual novel",
+                                        aria_label: "Add visual novel",
                                         onmounted: move |evt| {
                                             add_button_node.set(Some(evt.data()));
                                         },
@@ -1177,19 +1337,56 @@ fn App() -> Element {
                                 if total_vns_count > 0 {
                                     {
                                         let count_label = views::library::format_library_count(
-                                            cards.len(),
+                                            matched_novels_count,
                                             total_vns_count,
                                         );
                                         rsx! {
                                             div { class: "library-header",
                                                 div { class: "library-heading-left",
+                                                    if active_collection_id.is_some() {
+                                                        button {
+                                                            class: "library-back-btn",
+                                                            r#type: "button",
+                                                            "data-tooltip": "Back to all novels",
+                                                            "data-tooltip-align": "left",
+                                                            aria_label: "Back to all novels",
+                                                            onclick: move |_| {
+                                                                apply_shelf_selection(
+                                                                    LibraryFilterMode::All,
+                                                                    current_view,
+                                                                    active_shelf,
+                                                                    settings,
+                                                                );
+                                                            },
+                                                            ArrowLeftIcon { size: 14 }
+                                                        }
+                                                    }
                                                     h2 { "{shelf_heading}" }
                                                     span { class: "library-count", "{count_label}" }
+                                                    if let Some(col_id) = active_collection_id {
+                                                        button {
+                                                            class: "library-edit-col-btn",
+                                                            r#type: "button",
+                                                            aria_label: "Edit collection",
+                                                            onclick: move |_| {
+                                                                if let Some(col) = settings
+                                                                    .read()
+                                                                    .collections
+                                                                    .iter()
+                                                                    .find(|c| c.id == col_id)
+                                                                    .cloned()
+                                                                {
+                                                                    collection_modal_state.set(Some((Some(col), Vec::new())));
+                                                                }
+                                                            },
+                                                            "Edit"
+                                                        }
+                                                    }
                                                     if let Some(ref tag) = selected_tag {
                                                         button {
                                                             class: "library-clear-tag",
                                                             r#type: "button",
-                                                            title: "Clear active tag filter",
+                                                            "data-tooltip": "Clear tag filter",
                                                             aria_label: "Clear tag filter {tag}",
                                                             onclick: move |_| {
                                                                 selected_tag_filter.set(None);
@@ -1206,16 +1403,62 @@ fn App() -> Element {
                                 }
 
                                 LibraryView {
-                                    cards: cards.clone(),
+                                    entries: entries.clone(),
+                                    view_mode: current_view_mode,
+                                    collections: collections_snapshot
+                                        .iter()
+                                        .map(|c| (c.id, c.name.clone()))
+                                        .collect(),
                                     total_vns_count,
                                     has_active_filter: !debounced_search_query.read().trim().is_empty()
                                         || selected_tag.is_some(),
+                                    is_collection_view: active_collection_id.is_some(),
                                     selected_vn_id: selected_vn_id_value,
                                     running_vn_ids: running_vn_ids.read().clone(),
                                     blur_nsfw: settings.read().blur_nsfw,
 
                                     on_select: move |id| {
                                         selected_vn_id.set(Some(id));
+                                    },
+
+                                    on_open_collection: move |col_id| {
+                                        apply_shelf_selection(
+                                            LibraryFilterMode::Collection(col_id),
+                                            current_view,
+                                            active_shelf,
+                                            settings,
+                                        );
+                                    },
+
+                                    on_edit_collection: move |col_id| {
+                                        if let Some(col) = settings
+                                            .read()
+                                            .collections
+                                            .iter()
+                                            .find(|c| c.id == col_id)
+                                            .cloned()
+                                        {
+                                            collection_modal_state.set(Some((Some(col), Vec::new())));
+                                        }
+                                    },
+
+                                    on_delete_collection: move |col_id| {
+                                        delete_collection_by_id(
+                                            col_id,
+                                            settings,
+                                            active_shelf,
+                                            current_view,
+                                            notification,
+                                            cache_stats_rev,
+                                        );
+                                    },
+
+                                    on_toggle_vn_collection: move |(col_id, vn_id): (u64, u64)| {
+                                        toggle_vn_in_collection(settings, col_id, vn_id);
+                                    },
+
+                                    on_new_collection_with_vn: move |vn_id| {
+                                        collection_modal_state.set(Some((None, vec![vn_id])));
                                     },
 
                                     on_reorder: move |(dragged_id, before_id): (u64, Option<u64>)| {
@@ -1227,8 +1470,15 @@ fn App() -> Element {
                                         sort_vns_slice(&mut all_sorted, &cur_mode, cur_desc, &cur_custom);
                                         let all_ordered_ids: Vec<u64> = all_sorted.iter().map(|vn| vn.id).collect();
                                         drop(vns_guard);
-                                        let visible_vn_ids: Vec<u64> =
-                                            filtered_cards.read().iter().map(|card| card.id).collect();
+                                        let visible_vn_ids: Vec<u64> = filtered_entries
+                                            .read()
+                                            .0
+                                            .iter()
+                                            .filter_map(|e| match e {
+                                                LibraryEntry::Novel(card) => Some(card.id),
+                                                LibraryEntry::Collection(_) => None,
+                                            })
+                                            .collect();
                                         let new_order = reorder_custom_ids(
                                             &all_ordered_ids,
                                             &visible_vn_ids,
@@ -1335,6 +1585,15 @@ fn App() -> Element {
                                         key: "{vn.id}",
                                         is_running: running_vn_ids.read().contains(&vn.id),
                                         active_tag_filter: selected_tag.clone(),
+                                        vn_collections: collections_snapshot
+                                            .iter()
+                                            .filter(|c| c.vn_ids.contains(&vn.id))
+                                            .map(|c| (c.id, c.name.clone()))
+                                            .collect(),
+                                        all_collections: collections_snapshot
+                                            .iter()
+                                            .map(|c| (c.id, c.name.clone(), c.vn_ids.contains(&vn.id)))
+                                            .collect(),
                                         can_sync_vndb: vn.vndb_id.is_some()
                                             && !settings.read().vndb_api_token.trim().is_empty(),
                                         vn,
@@ -1343,6 +1602,20 @@ fn App() -> Element {
                                         proton_runners: proton_runners.clone(),
                                         steam_prefixes: steam_prefixes.clone(),
                                         steam_launch_option: steam_launch_option.clone(),
+                                        on_open_collection: move |col_id| {
+                                            apply_shelf_selection(
+                                                LibraryFilterMode::Collection(col_id),
+                                                current_view,
+                                                active_shelf,
+                                                settings,
+                                            );
+                                        },
+                                        on_toggle_collection: move |(col_id, vn_id)| {
+                                            toggle_vn_in_collection(settings, col_id, vn_id);
+                                        },
+                                        on_create_collection_for_vn: move |vn_id| {
+                                            collection_modal_state.set(Some((None, vec![vn_id])));
+                                        },
                                         on_toggle_favourite: move |id| {
                                             update_vn_and_save(
                                                 &mut vns,
@@ -1670,46 +1943,13 @@ fn App() -> Element {
                                         },
 
                                         on_delete: move |id| {
-                                            let deleted_cover = vns.read().iter().find(|vn| vn.id == id).and_then(|vn| vn.cover_path.clone());
-                                            vns.write().retain(|vn| vn.id != id);
-                                            if let Some(ref path_str) = deleted_cover {
-                                                invalidate_cover_cache(path_str);
-                                                if let Ok(cache_dir) = covers::cover_cache_dir()
-                                                    && let (Ok(file_canon), Ok(cache_canon)) = (
-                                                        std::path::Path::new(path_str).canonicalize(),
-                                                        cache_dir.canonicalize(),
-                                                    )
-                                                    && file_canon.starts_with(&cache_canon)
-                                                {
-                                                    let still_referenced = vns.read().iter().any(|vn| {
-                                                        vn.cover_path.as_deref().and_then(|p| {
-                                                            std::path::Path::new(p).canonicalize().ok()
-                                                        }) == Some(file_canon.clone())
-                                                    }) || settings
-                                                        .read()
-                                                        .custom_background_path
-                                                        .as_deref()
-                                                        .and_then(|p| {
-                                                            std::path::Path::new(p).canonicalize().ok()
-                                                        })
-                                                        == Some(file_canon.clone());
-                                                    if !still_referenced {
-                                                        let _ = std::fs::remove_file(&file_canon);
-                                                    }
-                                                }
-                                            }
-                                            if settings.read().custom_order.contains(&id) {
-                                                settings.write().custom_order.retain(|&item_id| item_id != id);
-                                                save_settings_or_log(&settings);
-                                            }
-
-                                            if selected_vn_id_value == Some(id) {
-                                                selected_vn_id.set(None);
-                                            }
-
-                                            let next_rev = *cache_stats_rev.peek() + 1;
-                                            cache_stats_rev.set(next_rev);
-                                            save_vns_or_log(&vns, "Could not delete novel".to_string());
+                                            delete_vn_by_id(
+                                                id,
+                                                vns,
+                                                settings,
+                                                selected_vn_id,
+                                                cache_stats_rev,
+                                            );
                                         },
 
                                         on_wine_prefix_change: move |(id, wine_prefix): (u64, String)| {
@@ -2371,7 +2611,11 @@ fn App() -> Element {
                                             .save_file()
                                     },
                                     move |path| {
-                                        match storage::export_library_backup(&path, &vns.read()) {
+                                        match storage::export_library_backup(
+                                            &path,
+                                            &vns.read(),
+                                            &settings.read().collections,
+                                        ) {
                                             Ok(()) => {
                                                 notification.set(Some(AppNotification {
                                                     level: NotificationLevel::Info,
@@ -2407,7 +2651,7 @@ fn App() -> Element {
                                     move |path| {
                                         flush_save_jobs();
                                         match storage::import_library_backup(&path) {
-                                            Ok(mut imported) => {
+                                            Ok((mut imported, imported_collections)) => {
                                                 LIBRARY_SAVE_LOCKED.store(false, Ordering::SeqCst);
                                                 let next_gen = *library_generation.peek() + 1;
                                                 library_generation.set(next_gen);
@@ -2435,12 +2679,50 @@ fn App() -> Element {
                                                         cache_stats_rev,
                                                     );
                                                 }
-                                                let prev_order_len = settings.read().custom_order.len();
-                                                settings
-                                                    .write()
-                                                    .custom_order
-                                                    .retain(|id| imported_ids.contains(id));
-                                                if settings.read().custom_order.len() != prev_order_len {
+                                                let mut settings_dirty = false;
+                                                {
+                                                    let mut s = settings.write();
+                                                    let prev_order_len = s.custom_order.len();
+                                                    s.custom_order
+                                                        .retain(|id| imported_ids.contains(id));
+                                                    if s.custom_order.len() != prev_order_len {
+                                                        settings_dirty = true;
+                                                    }
+                                                    if let Some(cols) = imported_collections {
+                                                        for old_col in &s.collections {
+                                                            if let Some(ref cp) = old_col.cover_path {
+                                                                invalidate_cover_cache(cp);
+                                                            }
+                                                        }
+                                                        for new_col in &cols {
+                                                            if let Some(ref cp) = new_col.cover_path {
+                                                                invalidate_cover_cache(cp);
+                                                            }
+                                                        }
+                                                        s.collections = cols;
+                                                        settings_dirty = true;
+                                                    } else {
+                                                        for col in &mut s.collections {
+                                                            let before = col.vn_ids.len();
+                                                            col.vn_ids.retain(|id| imported_ids.contains(id));
+                                                            if col.vn_ids.len() != before {
+                                                                settings_dirty = true;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if let LibraryFilterMode::Collection(cid) = *active_shelf.read()
+                                                    && !settings.read().collections.iter().any(|c| c.id == cid)
+                                                {
+                                                    apply_shelf_selection(
+                                                        LibraryFilterMode::All,
+                                                        current_view,
+                                                        active_shelf,
+                                                        settings,
+                                                    );
+                                                    settings_dirty = false;
+                                                }
+                                                if settings_dirty {
                                                     save_settings_or_log(&settings);
                                                 }
                                                 selected_tag_filter.set(None);
@@ -2465,10 +2747,13 @@ fn App() -> Element {
                             },
 
                             on_clear_cover_cache: move |_| {
+                                let s = settings.read();
                                 let active_paths = collect_active_cover_paths(
                                     &vns.read(),
-                                    settings.read().custom_background_path.as_deref(),
+                                    s.custom_background_path.as_deref(),
+                                    &s.collections,
                                 );
+                                drop(s);
                                 match clear_unused_cached_covers(&active_paths) {
                                     Ok((result, removed)) => {
                                         for path in removed {
@@ -2693,6 +2978,102 @@ fn App() -> Element {
                 }
             }
 
+            if let Some((editing_col, preselected_vns)) = collection_modal_state.read().clone() {
+                {
+                    let mut all_novels_list: Vec<(u64, String)> = vns
+                        .read()
+                        .iter()
+                        .map(|vn| (vn.id, vn.title.clone()))
+                        .collect();
+                    all_novels_list.sort_by_key(|(_, title)| title.to_lowercase());
+                    rsx! {
+                        CollectionModal {
+                            editing: editing_col,
+                            initial_vn_ids: preselected_vns,
+                            all_novels: all_novels_list,
+                            on_save: move |payload: CollectionSavePayload| {
+                                let mut saved_id = None;
+                                let mut old_cover_to_invalidate: Option<String> = None;
+                                let new_cover = payload
+                                    .cover_path
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|p| !p.is_empty() && !is_flatpak_document_portal_path(p))
+                                    .map(str::to_string);
+                                {
+                                    let mut guard = settings.write();
+                                    if let Some(target_id) = payload.id {
+                                        if let Some(col) = guard.collections.iter_mut().find(|c| c.id == target_id) {
+                                            old_cover_to_invalidate = col.cover_path.clone();
+                                            col.name = payload.name.clone();
+                                            col.collapse_in_all = payload.collapse_in_all;
+                                            col.cover_path = new_cover.clone();
+                                            col.vn_ids = payload.vn_ids.clone();
+                                            saved_id = Some(target_id);
+                                        }
+                                    } else {
+                                        let next_id = guard
+                                            .collections
+                                            .iter()
+                                            .map(|c| c.id)
+                                            .max()
+                                            .unwrap_or(0)
+                                            .saturating_add(1);
+                                        guard.collections.push(Collection {
+                                            id: next_id,
+                                            name: payload.name.clone(),
+                                            collapse_in_all: payload.collapse_in_all,
+                                            cover_path: new_cover.clone(),
+                                            vn_ids: payload.vn_ids.clone(),
+                                        });
+                                        saved_id = Some(next_id);
+                                    }
+                                }
+                                if let Some(ref old_cp) = old_cover_to_invalidate {
+                                    invalidate_cover_cache(old_cp);
+                                }
+                                if let Some(ref new_cp) = new_cover {
+                                    invalidate_cover_cache(new_cp);
+                                }
+                                let next_rev = *cache_stats_rev.peek() + 1;
+                                cache_stats_rev.set(next_rev);
+                                save_settings_or_log(&settings);
+                                collection_modal_state.set(None);
+                                collections_expanded.set(true);
+                                if payload.id.is_none() && let Some(new_id) = saved_id {
+                                    notification.set(Some(AppNotification {
+                                        level: NotificationLevel::Info,
+                                        message: format!("Created collection \"{}\"", payload.name),
+                                    }));
+                                    if !payload.collapse_in_all {
+                                        apply_shelf_selection(
+                                            LibraryFilterMode::Collection(new_id),
+                                            current_view,
+                                            active_shelf,
+                                            settings,
+                                        );
+                                    }
+                                }
+                            },
+                            on_delete: move |col_id: u64| {
+                                collection_modal_state.set(None);
+                                delete_collection_by_id(
+                                    col_id,
+                                    settings,
+                                    active_shelf,
+                                    current_view,
+                                    notification,
+                                    cache_stats_rev,
+                                );
+                            },
+                            on_close: move |_| {
+                                collection_modal_state.set(None);
+                            },
+                        }
+                    }
+                }
+            }
+
             if let Some(active_notification) = notification.read().clone() {
                 div {
                     class: match active_notification.level {
@@ -2734,11 +3115,16 @@ fn initial_shelf_from_settings(settings: &AppSettings) -> LibraryFilterMode {
     }
 }
 
-fn shelf_title(shelf: &LibraryFilterMode) -> &'static str {
+fn shelf_title(shelf: &LibraryFilterMode, collections: &[Collection]) -> String {
     match shelf {
-        LibraryFilterMode::All => "Library",
-        LibraryFilterMode::Favourites => "Favourites",
-        LibraryFilterMode::Status(status) => status.as_str(),
+        LibraryFilterMode::All => "Library".to_string(),
+        LibraryFilterMode::Favourites => "Favourites".to_string(),
+        LibraryFilterMode::Status(status) => status.as_str().to_string(),
+        LibraryFilterMode::Collection(col_id) => collections
+            .iter()
+            .find(|c| c.id == *col_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Collection".to_string()),
     }
 }
 
@@ -2747,6 +3133,7 @@ fn matches_library_filters(
     search_lower: &str,
     shelf: &LibraryFilterMode,
     tag_filter: Option<&str>,
+    collections: &[Collection],
 ) -> bool {
     let matches_search =
         search_lower.is_empty() || vn.title.to_lowercase().contains(search_lower);
@@ -2755,6 +3142,10 @@ fn matches_library_filters(
         LibraryFilterMode::All => true,
         LibraryFilterMode::Favourites => vn.is_favourite,
         LibraryFilterMode::Status(status) => vn.status == Some(*status),
+        LibraryFilterMode::Collection(col_id) => collections
+            .iter()
+            .find(|c| c.id == *col_id)
+            .is_some_and(|c| c.vn_ids.contains(&vn.id)),
     };
 
     let matches_tag = match tag_filter {
@@ -2763,6 +3154,248 @@ fn matches_library_filters(
     };
 
     matches_search && matches_shelf && matches_tag
+}
+
+fn make_library_card_item(vn: &VisualNovel, collections: &[Collection]) -> LibraryCardItem {
+    let playtime_secs = total_playtime_seconds(vn);
+    let playtime_text = if playtime_secs > 0 {
+        views::detail::format_playtime(playtime_secs)
+    } else {
+        String::new()
+    };
+    LibraryCardItem {
+        id: vn.id,
+        title: vn.title.clone(),
+        cover_url: vn.cover_url.clone(),
+        cover_path: vn.cover_path.clone(),
+        is_favourite: vn.is_favourite,
+        rating: vn.rating,
+        effective_nsfw: vn.effective_nsfw(),
+        is_completed: vn.status == Some(NovelStatus::Completed),
+        can_launch: if vn.launch_mode == LaunchMode::Steam {
+            vn.steam_app_id.is_some()
+        } else {
+            vn.executable_path.is_some()
+        },
+        has_folder: vn
+            .game_folder
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || vn
+                .executable_path
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || (vn.launch_mode == LaunchMode::Steam && vn.steam_app_id.is_some()),
+        status_label: vn.status.map(|s| s.as_str()),
+        released_year: views::detail::extract_release_year(vn.released.as_deref())
+            .map(str::to_string),
+        developer: vn
+            .developer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        avg_length: vn
+            .vndb_length_minutes
+            .filter(|&mins| mins > 0)
+            .map(views::detail::format_approx_length),
+        playtime_text,
+        collection_ids: collections
+            .iter()
+            .filter(|c| c.vn_ids.contains(&vn.id))
+            .map(|c| c.id)
+            .collect(),
+    }
+}
+
+fn build_library_entries(
+    matched: &[&VisualNovel],
+    collections: &[Collection],
+    collapse_collections: bool,
+) -> Vec<LibraryEntry> {
+    let matched_ids: HashSet<u64> = if collapse_collections && !collections.is_empty() {
+        matched.iter().map(|vn| vn.id).collect()
+    } else {
+        HashSet::new()
+    };
+    let collapsing: Vec<&Collection> = if collapse_collections {
+        collections
+            .iter()
+            .filter(|c| c.collapse_in_all && c.vn_ids.iter().any(|id| matched_ids.contains(id)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if collapsing.is_empty() {
+        return matched
+            .iter()
+            .map(|vn| LibraryEntry::Novel(make_library_card_item(vn, collections)))
+            .collect();
+    }
+
+    let mut emitted_cols = HashSet::<u64>::new();
+    let mut entries = Vec::with_capacity(matched.len());
+
+    for &vn in matched {
+        let mut matched_any_col = false;
+        for col in collapsing.iter().filter(|c| c.vn_ids.contains(&vn.id)) {
+            matched_any_col = true;
+            if emitted_cols.insert(col.id) {
+                let members: Vec<&VisualNovel> = matched
+                    .iter()
+                    .copied()
+                    .filter(|m| col.vn_ids.contains(&m.id))
+                    .collect();
+                let (cover_path, cover_url, effective_nsfw) = if let Some(ref cp) = col.cover_path {
+                    (Some(cp.clone()), None, false)
+                } else if let Some(first) = members.first() {
+                    (
+                        first.cover_path.clone(),
+                        first.cover_url.clone(),
+                        first.effective_nsfw(),
+                    )
+                } else {
+                    (None, None, false)
+                };
+                entries.push(LibraryEntry::Collection(CollectionCardItem {
+                    id: col.id,
+                    name: col.name.clone(),
+                    count: members.len(),
+                    cover_url,
+                    cover_path,
+                    effective_nsfw,
+                }));
+            }
+        }
+        if !matched_any_col {
+            entries.push(LibraryEntry::Novel(make_library_card_item(vn, collections)));
+        }
+    }
+
+    entries
+}
+
+fn toggle_vn_in_collection(mut settings: Signal<AppSettings>, col_id: u64, vn_id: u64) {
+    let mut changed = false;
+    {
+        let mut guard = settings.write();
+        if let Some(col) = guard.collections.iter_mut().find(|c| c.id == col_id) {
+            if let Some(pos) = col.vn_ids.iter().position(|&id| id == vn_id) {
+                col.vn_ids.remove(pos);
+            } else {
+                col.vn_ids.push(vn_id);
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        save_settings_or_log(&settings);
+    }
+}
+
+fn delete_vn_by_id(
+    id: u64,
+    mut vns: Signal<Vec<VisualNovel>>,
+    mut settings: Signal<AppSettings>,
+    mut selected_vn_id: Signal<Option<u64>>,
+    mut cache_stats_rev: Signal<u64>,
+) {
+    let deleted_cover = vns
+        .read()
+        .iter()
+        .find(|vn| vn.id == id)
+        .and_then(|vn| vn.cover_path.clone());
+    vns.write().retain(|vn| vn.id != id);
+    if let Some(ref path_str) = deleted_cover {
+        invalidate_cover_cache(path_str);
+        if let Ok(cache_dir) = covers::cover_cache_dir()
+            && let (Ok(file_canon), Ok(cache_canon)) = (
+                std::path::Path::new(path_str).canonicalize(),
+                cache_dir.canonicalize(),
+            )
+            && file_canon.starts_with(&cache_canon)
+        {
+            let s = settings.read();
+            let still_referenced = vns.read().iter().any(|vn| {
+                vn.cover_path
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).canonicalize().ok())
+                    == Some(file_canon.clone())
+            }) || s
+                .custom_background_path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).canonicalize().ok())
+                == Some(file_canon.clone())
+                || s.collections.iter().any(|col| {
+                    col.cover_path
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).canonicalize().ok())
+                        == Some(file_canon.clone())
+                });
+            drop(s);
+            if !still_referenced {
+                let _ = std::fs::remove_file(&file_canon);
+            }
+        }
+    }
+    let mut settings_changed = false;
+    {
+        let mut s = settings.write();
+        if s.custom_order.contains(&id) {
+            s.custom_order.retain(|&item_id| item_id != id);
+            settings_changed = true;
+        }
+        for col in &mut s.collections {
+            let before = col.vn_ids.len();
+            col.vn_ids.retain(|&item_id| item_id != id);
+            if col.vn_ids.len() != before {
+                settings_changed = true;
+            }
+        }
+    }
+    if settings_changed {
+        save_settings_or_log(&settings);
+    }
+
+    if *selected_vn_id.peek() == Some(id) {
+        selected_vn_id.set(None);
+    }
+
+    let next_rev = *cache_stats_rev.peek() + 1;
+    cache_stats_rev.set(next_rev);
+    save_vns_or_log(&vns, "Could not delete novel".to_string());
+}
+
+fn delete_collection_by_id(
+    col_id: u64,
+    mut settings: Signal<AppSettings>,
+    active_shelf: Signal<LibraryFilterMode>,
+    current_view: Signal<AppView>,
+    mut notification: Signal<Option<AppNotification>>,
+    mut cache_stats_rev: Signal<u64>,
+) {
+    let removed = settings
+        .read()
+        .collections
+        .iter()
+        .find(|c| c.id == col_id)
+        .map(|c| (c.name.clone(), c.cover_path.clone()));
+    settings.write().collections.retain(|c| c.id != col_id);
+    if let Some((_, Some(ref cp))) = removed {
+        invalidate_cover_cache(cp);
+    }
+    let next_rev = *cache_stats_rev.peek() + 1;
+    cache_stats_rev.set(next_rev);
+    if *active_shelf.read() == LibraryFilterMode::Collection(col_id) {
+        apply_shelf_selection(LibraryFilterMode::All, current_view, active_shelf, settings);
+    }
+    save_settings_or_log(&settings);
+    if let Some((name, _)) = removed {
+        notification.set(Some(AppNotification {
+            level: NotificationLevel::Info,
+            message: format!("Deleted collection \"{name}\""),
+        }));
+    }
 }
 
 fn reset_library_scroll() {
@@ -2779,30 +3412,31 @@ fn apply_shelf_selection(
 ) {
     current_view.set(AppView::Library);
     active_shelf.set(shelf.clone());
-    {
+    let persisted_changed = {
         let mut s = settings.write();
-        match &shelf {
-            LibraryFilterMode::All => {
-                s.filter_favourites_only = false;
-                s.filter_status = None;
-            }
-            LibraryFilterMode::Favourites => {
-                s.filter_favourites_only = true;
-                s.filter_status = None;
-            }
-            LibraryFilterMode::Status(status) => {
-                s.filter_favourites_only = false;
-                s.filter_status = Some(*status);
-            }
-        }
+        let (next_fav, next_status) = match &shelf {
+            LibraryFilterMode::All | LibraryFilterMode::Collection(_) => (false, None),
+            LibraryFilterMode::Favourites => (true, None),
+            LibraryFilterMode::Status(status) => (false, Some(*status)),
+        };
+        let changed = s.filter_favourites_only != next_fav || s.filter_status != next_status;
+        s.filter_favourites_only = next_fav;
+        s.filter_status = next_status;
         s.library_filter_mode = shelf;
+        changed
+    };
+    if persisted_changed {
+        save_settings_or_log(&settings);
     }
-    save_settings_or_log(&settings);
     reset_library_scroll();
 }
 
-fn collect_active_cover_paths(vns: &[VisualNovel], custom_bg: Option<&str>) -> Vec<String> {
-    let mut paths: Vec<String> = Vec::with_capacity(vns.len() + 1);
+fn collect_active_cover_paths(
+    vns: &[VisualNovel],
+    custom_bg: Option<&str>,
+    collections: &[Collection],
+) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::with_capacity(vns.len() + collections.len() + 1);
     for vn in vns {
         if let Some(ref cp) = vn.cover_path {
             paths.push(cp.clone());
@@ -2810,6 +3444,11 @@ fn collect_active_cover_paths(vns: &[VisualNovel], custom_bg: Option<&str>) -> V
             && let Some(cached) = find_cached_cover_for_url(url)
         {
             paths.push(cached.to_string_lossy().to_string());
+        }
+    }
+    for col in collections {
+        if let Some(ref cp) = col.cover_path {
+            paths.push(cp.clone());
         }
     }
     if let Some(bg) = custom_bg {
@@ -3411,19 +4050,55 @@ mod tests {
             "hibi",
             &LibraryFilterMode::Status(NovelStatus::Reading),
             Some("psychological"),
+            &[],
         ));
         assert!(!matches_library_filters(
             &vn,
             "hibi",
             &LibraryFilterMode::Status(NovelStatus::Completed),
             None,
+            &[],
         ));
         assert!(matches_library_filters(
             &vn,
             "",
             &LibraryFilterMode::Favourites,
             Some("Drama"),
+            &[],
         ));
+    }
+
+    #[test]
+    fn test_build_library_entries_collapses_grouped_collections_without_duplicates() {
+        let a = VisualNovel { id: 1, title: "Higurashi Ch.1".to_string(), ..Default::default() };
+        let b = VisualNovel { id: 2, title: "Higurashi Ch.2".to_string(), ..Default::default() };
+        let c = VisualNovel { id: 3, title: "Fata Morgana".to_string(), ..Default::default() };
+        let cols = vec![
+            Collection {
+                id: 10,
+                name: "Higurashi".to_string(),
+                collapse_in_all: true,
+                cover_path: None,
+                vn_ids: vec![1, 2],
+            },
+            Collection {
+                id: 11,
+                name: "Favorites 2026".to_string(),
+                collapse_in_all: false,
+                cover_path: None,
+                vn_ids: vec![1, 3],
+            },
+        ];
+        let matched = vec![&a, &b, &c];
+
+        let collapsed = build_library_entries(&matched, &cols, true);
+        assert_eq!(collapsed.len(), 2);
+        assert!(matches!(collapsed[0], LibraryEntry::Collection(ref col) if col.id == 10 && col.count == 2));
+        assert!(matches!(collapsed[1], LibraryEntry::Novel(ref vn) if vn.id == 3));
+
+        // When filtering/searching, individual novels stay visible.
+        let uncollapsed = build_library_entries(&matched, &cols, false);
+        assert_eq!(uncollapsed.len(), 3);
     }
 
     #[test]

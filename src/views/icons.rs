@@ -162,8 +162,6 @@ pub fn CrystalRatingPicker(
                         let clip_id = format!("crystal-half-{scope_id}-{slot}");
                         let left_label = format!("Rate {left_val} out of 10 ({})", rating_label(left_val));
                         let right_label = format!("Rate {right_val} out of 10 ({})", rating_label(right_val));
-                        let left_title = format!("{left_val} {}", rating_label(left_val));
-                        let right_title = format!("{right_val} {}", rating_label(right_val));
                         rsx! {
                             div {
                                 key: "{slot}",
@@ -176,7 +174,6 @@ pub fn CrystalRatingPicker(
                                 button {
                                     class: "crystal-hit-btn left",
                                     r#type: "button",
-                                    title: "{left_title}",
                                     aria_label: "{left_label}",
                                     onmouseenter: move |_| hovered.set(Some(left_val)),
                                     onclick: move |_| {
@@ -190,7 +187,6 @@ pub fn CrystalRatingPicker(
                                 button {
                                     class: "crystal-hit-btn right",
                                     r#type: "button",
-                                    title: "{right_title}",
                                     aria_label: "{right_label}",
                                     onmouseenter: move |_| hovered.set(Some(right_val)),
                                     onclick: move |_| {
@@ -355,6 +351,107 @@ pub fn ArrowUpRightIcon(#[props(default = 12)] size: u32) -> Element {
 }
 
 #[component]
+pub fn ArrowLeftIcon(#[props(default = 14)] size: u32) -> Element {
+    rsx! {
+        svg {
+            "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "m12 19-7-7 7-7" }
+            path { d: "M19 12H5" }
+        }
+    }
+}
+
+#[component]
+pub fn GridViewIcon(#[props(default = 14)] size: u32) -> Element {
+    rsx! {
+        svg {
+            "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            rect { x: "3", y: "3", width: "7", height: "7", rx: "1" }
+            rect { x: "14", y: "3", width: "7", height: "7", rx: "1" }
+            rect { x: "3", y: "14", width: "7", height: "7", rx: "1" }
+            rect { x: "14", y: "14", width: "7", height: "7", rx: "1" }
+        }
+    }
+}
+
+#[component]
+pub fn ListViewIcon(#[props(default = 14)] size: u32) -> Element {
+    rsx! {
+        svg {
+            "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M8 6h13" }
+            path { d: "M8 12h13" }
+            path { d: "M8 18h13" }
+            path { d: "M3 6h.01" }
+            path { d: "M3 12h.01" }
+            path { d: "M3 18h.01" }
+        }
+    }
+}
+
+#[component]
+pub fn StackIcon(#[props(default = 13)] size: u32) -> Element {
+    rsx! {
+        svg {
+            "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" }
+            path { d: "m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" }
+            path { d: "m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" }
+        }
+    }
+}
+
+#[component]
+pub fn CheckIcon(#[props(default = 12)] size: u32) -> Element {
+    rsx! {
+        svg {
+            "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2.2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M20 6 9 17l-5-5" }
+        }
+    }
+}
+
+#[component]
 pub fn PlusIcon(#[props(default = 14)] size: u32) -> Element {
     rsx! {
         svg {
@@ -416,11 +513,23 @@ pub fn SortArrowIcon(descending: bool, #[props(default = 15)] size: u32) -> Elem
 }
 
 #[component]
-pub fn ChevronDownIcon(open: bool) -> Element {
+pub fn ChevronDownIcon(
+    open: bool,
+    #[props(default = 14)] size: u32,
+    #[props(default = false)] collapsed_right: bool,
+) -> Element {
+    let class_name = match (collapsed_right, open) {
+        (true, true) => "disclosure-chevron open",
+        (true, false) => "disclosure-chevron",
+        (false, true) => "dropdown-chevron open",
+        (false, false) => "dropdown-chevron",
+    };
     rsx! {
         svg {
-            class: if open { "dropdown-chevron open" } else { "dropdown-chevron" },
+            class: "{class_name}",
             "aria-hidden": "true",
+            width: "{size}",
+            height: "{size}",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",

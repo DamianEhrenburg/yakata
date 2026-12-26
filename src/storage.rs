@@ -1,4 +1,5 @@
-use crate::models::{AppSettings, VisualNovel};
+use crate::models::{AppSettings, Collection, VisualNovel};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -74,9 +75,62 @@ pub fn library_file_path() -> Result<PathBuf, io::Error> {
     Ok(yakata_data_dir()?.join("library_json"))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct LibraryBackupBundle {
+    version: u32,
+    novels: Vec<VisualNovel>,
+    #[serde(default)]
+    collections: Vec<Collection>,
+}
+
 fn parse_library_json(json_text: &str) -> Result<Vec<VisualNovel>, io::Error> {
     serde_json::from_str::<Vec<VisualNovel>>(json_text)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn parse_backup_json(json_text: &str) -> Result<(Vec<VisualNovel>, Option<Vec<Collection>>), io::Error> {
+    let trimmed = json_text.trim_start();
+    if trimmed.starts_with('[') {
+        let novels = parse_library_json(json_text)?;
+        return Ok((novels, None));
+    }
+    let bundle = serde_json::from_str::<LibraryBackupBundle>(json_text)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok((bundle.novels, Some(bundle.collections)))
+}
+
+fn normalize_imported_collections(
+    collections: &mut [Collection],
+    valid_vn_ids: &HashSet<u64>,
+) {
+    let mut used_ids = HashSet::with_capacity(collections.len());
+    let mut next_fallback = 1u64;
+    for col in collections.iter() {
+        if col.id != 0 && col.id != u64::MAX {
+            used_ids.insert(col.id);
+        }
+    }
+    let mut seen_ids = HashSet::with_capacity(collections.len());
+    for col in collections.iter_mut() {
+        if col.id == 0 || col.id == u64::MAX || !seen_ids.insert(col.id) {
+            while used_ids.contains(&next_fallback) {
+                next_fallback = next_fallback.saturating_add(1);
+            }
+            col.id = next_fallback;
+            used_ids.insert(next_fallback);
+            seen_ids.insert(next_fallback);
+        }
+        let trimmed = col.name.trim();
+        if trimmed.is_empty() {
+            col.name = "Untitled collection".to_string();
+        } else if trimmed.len() != col.name.len() {
+            col.name = trimmed.to_string();
+        }
+        clean_opt_string(&mut col.cover_path);
+        let mut seen_vns = HashSet::with_capacity(col.vn_ids.len());
+        col.vn_ids
+            .retain(|id| valid_vn_ids.contains(id) && seen_vns.insert(*id));
+    }
 }
 
 fn write_json_atomic(target_path: &Path, json_text: &str) -> Result<(), io::Error> {
@@ -200,12 +254,23 @@ pub fn save_library(library: Vec<VisualNovel>) -> Result<(), io::Error> {
     write_library_unlocked(&library)
 }
 
-pub fn export_library_backup(dest_path: &Path, library: &[VisualNovel]) -> Result<(), io::Error> {
-    let json_text = serde_json::to_string_pretty(library)?;
+pub fn export_library_backup(
+    dest_path: &Path,
+    library: &[VisualNovel],
+    collections: &[Collection],
+) -> Result<(), io::Error> {
+    let bundle = LibraryBackupBundle {
+        version: 2,
+        novels: library.to_vec(),
+        collections: collections.to_vec(),
+    };
+    let json_text = serde_json::to_string_pretty(&bundle)?;
     write_json_atomic(dest_path, &json_text)
 }
 
-pub fn import_library_backup(src_path: &Path) -> Result<Vec<VisualNovel>, io::Error> {
+pub fn import_library_backup(
+    src_path: &Path,
+) -> Result<(Vec<VisualNovel>, Option<Vec<Collection>>), io::Error> {
     let meta = fs::metadata(src_path)?;
     if meta.len() > MAX_IMPORT_JSON_BYTES {
         return Err(io::Error::new(
@@ -214,11 +279,15 @@ pub fn import_library_backup(src_path: &Path) -> Result<Vec<VisualNovel>, io::Er
         ));
     }
     let json_text = fs::read_to_string(src_path)?;
-    let mut library = parse_library_json(&json_text)?;
+    let (mut library, mut collections) = parse_backup_json(&json_text)?;
     normalize_imported_library(&mut library);
+    let valid_ids: HashSet<u64> = library.iter().map(|vn| vn.id).collect();
+    if let Some(ref mut cols) = collections {
+        normalize_imported_collections(cols, &valid_ids);
+    }
     let _guard = library_lock().lock().unwrap_or_else(|e| e.into_inner());
     write_library_unlocked(&library)?;
-    Ok(library)
+    Ok((library, collections))
 }
 
 pub fn settings_file_path() -> Result<PathBuf, io::Error> {
@@ -316,12 +385,28 @@ mod tests {
             is_nsfw: false,
         };
 
-        export_library_backup(&backup_path, std::slice::from_ref(&vn)).unwrap();
-        let raw = fs::read_to_string(&backup_path).unwrap();
-        let restored = parse_library_json(&raw).unwrap();
-        assert_eq!(restored, vec![vn]);
+        let col = Collection {
+            id: 1,
+            name: "Fata Morgana".to_string(),
+            collapse_in_all: true,
+            cover_path: None,
+            vn_ids: vec![42],
+        };
 
-        let err = parse_library_json("{ not valid json").unwrap_err();
+        export_library_backup(&backup_path, std::slice::from_ref(&vn), std::slice::from_ref(&col))
+            .unwrap();
+        let raw = fs::read_to_string(&backup_path).unwrap();
+        let (restored, restored_cols) = parse_backup_json(&raw).unwrap();
+        assert_eq!(restored, vec![vn.clone()]);
+        assert_eq!(restored_cols, Some(vec![col]));
+
+        // Legacy v1 array backup still parses cleanly
+        let legacy_json = serde_json::to_string(&vec![vn.clone()]).unwrap();
+        let (legacy_novels, legacy_cols) = parse_backup_json(&legacy_json).unwrap();
+        assert_eq!(legacy_novels, vec![vn]);
+        assert_eq!(legacy_cols, None);
+
+        let err = parse_backup_json("{ not valid json").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
         let _ = fs::remove_dir_all(&dir);
@@ -391,5 +476,45 @@ mod tests {
         assert_eq!(list[0].executable_path, None);
         assert_eq!(list[0].rating, Some(10));
         assert_eq!(list[1].title, "Untitled");
+    }
+
+    #[test]
+    fn test_normalize_imported_collections_fixes_ids_names_and_members() {
+        let valid_vns: HashSet<u64> = [10, 20].into_iter().collect();
+        let mut cols = vec![
+            Collection {
+                id: 0,
+                name: "  Higurashi  ".to_string(),
+                collapse_in_all: true,
+                cover_path: Some("   ".to_string()),
+                vn_ids: vec![10, 999, 10, 20],
+            },
+            Collection {
+                id: u64::MAX,
+                name: "   ".to_string(),
+                collapse_in_all: false,
+                cover_path: Some("  C:/cover.png  ".to_string()),
+                vn_ids: vec![20],
+            },
+            Collection {
+                id: 1,
+                name: "Duplicate ID".to_string(),
+                collapse_in_all: true,
+                cover_path: None,
+                vn_ids: vec![10],
+            },
+        ];
+
+        normalize_imported_collections(&mut cols, &valid_vns);
+
+        let ids: HashSet<u64> = cols.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(!ids.contains(&0));
+        assert!(!ids.contains(&u64::MAX));
+        assert_eq!(cols[0].name, "Higurashi");
+        assert_eq!(cols[0].cover_path, None);
+        assert_eq!(cols[0].vn_ids, vec![10, 20]);
+        assert_eq!(cols[1].name, "Untitled collection");
+        assert_eq!(cols[1].cover_path.as_deref(), Some("C:/cover.png"));
     }
 }

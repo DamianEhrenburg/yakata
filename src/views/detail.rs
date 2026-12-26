@@ -4,8 +4,8 @@ use crate::views::library::{cover_sources, render_cover};
 use crate::vn_markup::{DescriptionPart, parse_description};
 use crate::wine::{ProtonRunner, SteamPrefix, WineRunner};
 use super::icons::{
-    ArrowUpRightIcon, BookmarkActionIcon, CloseIcon, CrystalRatingPicker, EditIcon, MinusIcon,
-    MoreDotsIcon, PlusIcon,
+    ArrowUpRightIcon, BookmarkActionIcon, CheckIcon, ChevronDownIcon, CloseIcon,
+    CrystalRatingPicker, EditIcon, MinusIcon, MoreDotsIcon, PlusIcon,
 };
 use dioxus::prelude::*;
 use rfd::AsyncFileDialog;
@@ -52,12 +52,17 @@ pub fn DetailView(
     vn: VisualNovel,
     is_running: bool,
     active_tag_filter: Option<String>,
+    vn_collections: Vec<(u64, String)>,
+    all_collections: Vec<(u64, String, bool)>,
     blur_nsfw: bool,
     can_sync_vndb: bool,
     wine_runners: Vec<WineRunner>,
     proton_runners: Vec<ProtonRunner>,
     steam_prefixes: Vec<SteamPrefix>,
     steam_launch_option: String,
+    on_open_collection: EventHandler<u64>,
+    on_toggle_collection: EventHandler<(u64, u64)>,
+    on_create_collection_for_vn: EventHandler<u64>,
     on_toggle_favourite: EventHandler<u64>,
     on_tag_click: EventHandler<String>,
     on_open_folder: EventHandler<u64>,
@@ -146,6 +151,7 @@ pub fn DetailView(
     let mut tag_editor_is_open = use_signal(|| false);
     let tag_editor_open = *tag_editor_is_open.read();
     let mut more_menu_open = use_signal(|| false);
+    let mut more_collections_open = use_signal(|| false);
     let mut active_tab = use_signal(|| DetailTab::Info);
     let selected_tab = *active_tab.read();
     let mut launch_settings_are_open = use_signal(|| false);
@@ -171,7 +177,7 @@ pub fn DetailView(
     let avg_playtime_label = vn
         .vndb_length_minutes
         .filter(|&mins| mins > 0)
-        .map(|mins| format!("~{}", format_playtime(u64::from(mins) * 60)));
+        .map(format_approx_length);
     let (cover_primary, cover_fallback) =
         cover_sources(vn.cover_path.as_deref(), vn.cover_url.as_deref());
     let mut drag_depth = use_signal(|| 0i32);
@@ -265,7 +271,8 @@ pub fn DetailView(
                                 "cover-action-button cover-fav-button"
                             },
                             r#type: "button",
-                            title: if vn.is_favourite { "Remove from favourites" } else { "Add to favourites" },
+                            "data-tooltip": if vn.is_favourite { "Remove from favourites" } else { "Add to favourites" },
+                            "data-tooltip-align": "right",
                             aria_label: if vn.is_favourite { "Remove from favourites" } else { "Add to favourites" },
                             onclick: move |_| {
                                 on_toggle_favourite.call(vn.id);
@@ -275,7 +282,8 @@ pub fn DetailView(
                         button {
                             class: "cover-action-button cover-edit-button",
                             r#type: "button",
-                            title: "Change cover image",
+                            "data-tooltip": "Change cover",
+                            "data-tooltip-align": "right",
                             aria_label: "Change cover image",
                             onclick: move |_| {
                                 crate::views::spawn_file_dialog(
@@ -561,12 +569,31 @@ pub fn DetailView(
                                 span { class: "detail-fact-value", "{avg}" }
                             }
                         }
+                        if !vn_collections.is_empty() {
+                            div { class: "detail-fact-item",
+                                span { class: "detail-fact-label",
+                                    if vn_collections.len() == 1 { "Collection" } else { "Collections" }
+                                }
+                                div { class: "detail-fact-collections",
+                                    for (col_id, col_name) in vn_collections {
+                                        button {
+                                            key: "{col_id}",
+                                            class: "detail-fact-link",
+                                            r#type: "button",
+                                            aria_label: "Open collection {col_name}",
+                                            onclick: move |_| on_open_collection.call(col_id),
+                                            "{col_name}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         div { class: "detail-fact-item",
                             span { class: "detail-fact-label", "VNDB" }
                             button {
                                 class: "detail-fact-link",
                                 r#type: "button",
-                                title: "Open on VNDB",
+                                aria_label: "Open on VNDB",
                                 onclick: {
                                     let url = vndb_url.clone();
                                     move |_| {
@@ -1365,6 +1392,7 @@ pub fn DetailView(
                                 if evt.key() == Key::Escape && *more_menu_open.read() {
                                     evt.stop_propagation();
                                     more_menu_open.set(false);
+                                    more_collections_open.set(false);
                                 }
                             },
                             button {
@@ -1372,11 +1400,14 @@ pub fn DetailView(
                                 r#type: "button",
                                 aria_haspopup: "menu",
                                 aria_expanded: if *more_menu_open.read() { "true" } else { "false" },
-                                title: "More actions",
+                                "data-tooltip": "More actions",
+                                "data-tooltip-align": "right",
+                                "data-tooltip-pos": "top",
                                 aria_label: "More actions",
                                 onclick: move |e| {
                                     e.stop_propagation();
                                     more_menu_open.toggle();
+                                    more_collections_open.set(false);
                                 },
                                 MoreDotsIcon { size: 18 }
                             }
@@ -1386,9 +1417,11 @@ pub fn DetailView(
                                     onclick: move |e| {
                                         e.stop_propagation();
                                         more_menu_open.set(false);
+                                        more_collections_open.set(false);
                                     },
                                     onwheel: move |_| {
                                         more_menu_open.set(false);
+                                        more_collections_open.set(false);
                                     },
                                 }
                                 div {
@@ -1459,9 +1492,63 @@ pub fn DetailView(
                                             onclick: move |e| {
                                                 e.stop_propagation();
                                                 more_menu_open.set(false);
+                                                more_collections_open.set(false);
                                                 on_sync_vndb.call(vn.id);
                                             },
                                             "Sync to VNDB"
+                                        }
+                                    }
+                                    button {
+                                        class: "dropdown-item detail-menu-btn with-indicator",
+                                        role: "menuitem",
+                                        r#type: "button",
+                                        aria_expanded: if *more_collections_open.read() { "true" } else { "false" },
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            more_collections_open.toggle();
+                                        },
+                                        span { "Collections" }
+                                        span { class: "card-context-chevron",
+                                            ChevronDownIcon {
+                                                open: *more_collections_open.read(),
+                                                size: 13,
+                                                collapsed_right: true,
+                                            }
+                                        }
+                                    }
+                                    if *more_collections_open.read() {
+                                        div { class: "card-context-sublist",
+                                            for (col_id, col_name, is_member) in all_collections.iter().cloned() {
+                                                button {
+                                                    key: "detail-col-{col_id}",
+                                                    class: if is_member { "card-context-subitem active" } else { "card-context-subitem" },
+                                                    role: "menuitemcheckbox",
+                                                    aria_checked: if is_member { "true" } else { "false" },
+                                                    r#type: "button",
+                                                    onclick: move |e| {
+                                                        e.stop_propagation();
+                                                        on_toggle_collection.call((col_id, vn.id));
+                                                    },
+                                                    span { class: "card-context-sublabel", "{col_name}" }
+                                                    if is_member {
+                                                        span { class: "card-context-check",
+                                                            CheckIcon { size: 12 }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            button {
+                                                class: "card-context-subitem new-action",
+                                                role: "menuitem",
+                                                r#type: "button",
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    more_menu_open.set(false);
+                                                    more_collections_open.set(false);
+                                                    on_create_collection_for_vn.call(vn.id);
+                                                },
+                                                "+ New collection..."
+                                            }
                                         }
                                     }
                                     button {
@@ -1499,7 +1586,7 @@ pub fn DetailView(
     }
 }
 
-fn extract_release_year(released: Option<&str>) -> Option<&str> {
+pub(crate) fn extract_release_year(released: Option<&str>) -> Option<&str> {
     let text = released?.trim();
     if text.len() >= 4 && text.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
         Some(&text[..4])
@@ -1516,7 +1603,16 @@ fn format_started_at(started_at: String) -> String {
     parsed_time.format("%Y-%m-%d %H:%M").to_string()
 }
 
-fn format_playtime(total_seconds: u64) -> String {
+pub(crate) fn format_approx_length(minutes: u32) -> String {
+    if minutes < 60 {
+        format!("~{minutes}m")
+    } else {
+        let hours = (u64::from(minutes) + 30) / 60;
+        format!("~{hours}h")
+    }
+}
+
+pub(crate) fn format_playtime(total_seconds: u64) -> String {
     if total_seconds == 0 {
         return "0m".to_string();
     }
@@ -1721,7 +1817,15 @@ fn RouteItem(
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_release_year, format_playtime};
+    use super::{extract_release_year, format_approx_length, format_playtime};
+
+    #[test]
+    fn test_format_approx_length_rounds_hours_and_keeps_short_minutes() {
+        assert_eq!(format_approx_length(45), "~45m");
+        assert_eq!(format_approx_length(60), "~1h");
+        assert_eq!(format_approx_length(1215), "~20h");
+        assert_eq!(format_approx_length(1245), "~21h");
+    }
 
     #[test]
     fn test_format_playtime_matches_session_units() {
