@@ -151,6 +151,7 @@ pub fn LibraryView(
     on_toggle_favourite: EventHandler<u64>,
     on_mark_completed: EventHandler<u64>,
     on_open_folder: EventHandler<u64>,
+    on_delete: EventHandler<u64>,
     on_open_add_tab: EventHandler<AddTab>,
     on_empty_button_mounted: EventHandler<Rc<MountedData>>,
     on_reset_filters: EventHandler<()>,
@@ -1032,6 +1033,7 @@ pub fn LibraryView(
                         "Add to favourites"
                     };
                     let submenu_open = *collections_submenu_open.read();
+                    let is_confirming_del = *confirm_delete_col.read();
                     rsx! {
                         div {
                             class: "dropdown-backdrop context-menu-backdrop",
@@ -1204,9 +1206,32 @@ pub fn LibraryView(
                                 onclick: move |e| {
                                     e.stop_propagation();
                                     context_menu.set(None);
+                                    confirm_delete_col.set(false);
                                     on_open_folder.call(target_id);
                                 },
                                 "Open folder"
+                            }
+                            hr { class: "menu-separator" }
+                            button {
+                                class: "card-context-item danger",
+                                role: "menuitem",
+                                r#type: "button",
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    if is_confirming_del {
+                                        context_menu.set(None);
+                                        collections_submenu_open.set(false);
+                                        confirm_delete_col.set(false);
+                                        on_delete.call(target_id);
+                                    } else {
+                                        confirm_delete_col.set(true);
+                                    }
+                                },
+                                if is_confirming_del {
+                                    "Confirm delete"
+                                } else {
+                                    "Delete visual novel"
+                                }
                             }
                         }
                     }

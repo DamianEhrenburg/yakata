@@ -1552,6 +1552,16 @@ fn App() -> Element {
                                         open_vn_folder_by_id(id, vns, notification);
                                     },
 
+                                    on_delete: move |id| {
+                                        delete_vn_by_id(
+                                            id,
+                                            vns,
+                                            settings,
+                                            selected_vn_id,
+                                            cache_stats_rev,
+                                        );
+                                    },
+
                                     on_open_add_tab: move |tab| {
                                         pending_add_drop.set(None);
                                         add_initial_tab.set(tab);
