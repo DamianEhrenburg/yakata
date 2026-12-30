@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/DamianEhrenburg/yakata/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.4.1-9b1b30?style=flat-square" alt="Latest release">
+    <img src="https://img.shields.io/badge/release-v0.5.0-9b1b30?style=flat-square" alt="Latest release">
   </a>
   <a href="https://github.com/DamianEhrenburg/yakata/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-3f3f46?style=flat-square" alt="License">
@@ -36,19 +36,22 @@ Yakata is a desktop visual novel launcher and tracker for Windows. It catalogs y
 - Pull metadata, descriptions with hidden spoilers, tags, developers, average length, and cover art from VNDB
 - Track total playtime and session logs across child processes and engine wrappers
 - Launch Japanese titles with Locale Emulator directly from the app
-- Organize your library with sidebar shelves, clickable tags, search, 10-point crystal ratings, and drag-and-drop custom order
-- Virtualized library grid and local cover caching built to stay fast past 1000+ entries
+- Organize your library with sidebar shelves, collapsible collections, clickable tags, search, 10-point crystal ratings, and drag-and-drop custom order
+- Virtualized grid and compact list views with local cover caching, built to stay fast past 1000+ entries
+- Push reading status and 1-10 ratings to your VNDB list without touching VNDB notes
+- Adaptive wallpaper theming and optional translucent panels
 - Track story routes, manual sessions, and personal notes
 - Discord Rich Presence with optional app name, game status, active route, and elapsed playtime
 - Blur 18+ covers with reveal on hover
-- Export and import JSON library backups with automatic cover recovery
+- In-app updates via GitHub Releases with SHA-256 verification
+- Export and import JSON library backups (including collections) with automatic cover recovery
 
 ## Download
 
 Get the installer or portable archive from [Releases](https://github.com/DamianEhrenburg/yakata/releases/latest):
 
-- `yakata-0.4.1-setup.exe` - Windows NSIS installer
-- `yakata-0.4.1-portable.zip` - Portable build storing data in a local `data/` folder via `portable.txt`
+- `yakata-0.5.0-setup.exe` - Windows NSIS installer
+- `yakata-0.5.0-portable.zip` - Portable build storing data in a local `data/` folder via `portable.txt`
 - `SHA256SUMS.txt` - SHA-256 checksums for release files
 
 ## Building from Source

@@ -2,6 +2,24 @@
 
 All notable changes to Yakata are documented here.
 
+## [0.5.0] - 2026-12-30
+
+### Added
+- Collapsible collections to group related visual novels into stacked cards in `All novels`, browse them from the sidebar, customize covers and membership, or assign novels from the right-click menu and the detail `...` menu.
+- Virtualized compact list view alongside the cover grid, toggled from the library topbar, showing release year, developer, and rounded VNDB average length.
+- VNDB list sync in Settings using a saved API token (also prefilled in `VNDB list` import) to automatically or manually push reading status and 1-10 ratings while leaving your VNDB notes untouched.
+- Adaptive wallpaper theming (`Adapt theme to wallpaper`) and optional `Translucent panels` in `Settings -> Appearance`.
+- In-app updates for installer and portable builds via GitHub Releases with SHA-256 verification against `SHA256SUMS.txt` before launching the update.
+- JSON backup v2 preserving collections while remaining compatible with older backups.
+- Two-step `Delete visual novel` action in the library card and list right-click menu.
+
+### Changed
+- Shifted default dark surfaces from cool slate-blue to a warm dark palette matching the default background, and updated buttons, icons, modals, and menus to follow custom wallpaper palettes consistently.
+- Replaced native browser hover tooltips with dark themed tooltips across icon controls and removed redundant hover labels.
+
+### Fixed
+- Right-click `Launch` appearing active for visual novels without a configured executable or Steam App ID.
+
 ## [0.4.1] - 2026-12-07
 
 ### Changed
