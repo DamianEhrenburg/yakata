@@ -509,11 +509,6 @@ pub fn SettingsView(
                                 class: "fp-button",
                                 r#type: "button",
                                 disabled: cover_cache_stats.unused_count == 0,
-                                title: if cover_cache_stats.unused_count == 0 {
-                                    "No unused cover files"
-                                } else {
-                                    "Delete cached covers not in library"
-                                },
                                 onclick: move |_| {
                                     on_clear_cover_cache.call(());
                                 },

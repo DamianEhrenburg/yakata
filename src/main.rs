@@ -3100,7 +3100,9 @@ fn App() -> Element {
                     button {
                         class: "toast-dismiss",
                         r#type: "button",
-                        title: "Dismiss notification",
+                        "data-tooltip": "Dismiss notification",
+                        "data-tooltip-align": "right",
+                        "data-tooltip-pos": "top",
                         aria_label: "Dismiss notification",
                         onclick: move |_| {
                             toast_hovered.set(false);

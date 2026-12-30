@@ -467,7 +467,8 @@ pub fn AddVnForm(
                             button {
                                 class: "add-vn-thumb-picker",
                                 r#type: "button",
-                                title: "Choose or drop local cover image",
+                                "data-tooltip": "Choose cover",
+                                "data-tooltip-align": "left",
                                 aria_label: "Choose local cover image",
                                 onclick: move |_| {
                                     crate::views::spawn_file_dialog(
@@ -910,7 +911,8 @@ pub fn AddVnForm(
                             button {
                                 class: "vndb-sort-direction-btn",
                                 r#type: "button",
-                                title: if *sort_reverse.read() { "Sort descending" } else { "Sort ascending" },
+                                "data-tooltip": if *sort_reverse.read() { "Sort descending" } else { "Sort ascending" },
+                                "data-tooltip-align": "right",
                                 aria_label: if *sort_reverse.read() { "Sort descending" } else { "Sort ascending" },
                                 onclick: move |_| {
                                     let new_rev = !*sort_reverse.read();
@@ -1079,7 +1081,6 @@ pub fn AddVnForm(
                                                             if let Some(rating) = result.rating {
                                                                 span {
                                                                     class: "vndb-result-rating",
-                                                                    title: "VNDB average rating",
                                                                     "{rating / 10.0:.2}"
                                                                 }
                                                             }
@@ -1429,7 +1430,6 @@ pub fn AddVnForm(
                                     div { class: "batch-footer-options",
                                         div {
                                             class: "batch-status-dropdown",
-                                            title: "Apply status to all selected novels",
                                             Dropdown {
                                                 class: "drop-up".to_string(),
                                                 options: status_options.clone(),
@@ -1442,7 +1442,6 @@ pub fn AddVnForm(
                                         if cfg!(target_os = "windows") {
                                             label {
                                                 class: "checkbox-row",
-                                                title: "Launch all selected novels with Locale Emulator",
                                                 input {
                                                     class: "setting-checkbox",
                                                     r#type: "checkbox",

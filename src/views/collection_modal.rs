@@ -119,6 +119,7 @@ pub fn CollectionModal(
                             class: "collection-cover-picker",
                             r#type: "button",
                             "data-tooltip": "Choose cover",
+                            "data-tooltip-align": "left",
                             aria_label: "Choose custom cover for collection",
                             onclick: move |_| {
                                 crate::views::spawn_file_dialog(

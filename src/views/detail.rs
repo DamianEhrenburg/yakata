@@ -444,7 +444,7 @@ pub fn DetailView(
                                                 button {
                                                     class: "tag-chip editable",
                                                     r#type: "button",
-                                                    title: "Remove tag",
+                                                    aria_label: "Remove tag {tag}",
                                                     onclick: move |_| {
                                                         let mut next_tags = current_tags.clone();
                                                         next_tags.retain(|t| t != &tag_to_remove);
@@ -465,7 +465,11 @@ pub fn DetailView(
                                                 button {
                                                     class: if is_active_filter { "tag-chip filter-active" } else { "tag-chip" },
                                                     r#type: "button",
-                                                    title: if is_active_filter { "Clear tag filter" } else { "Filter library by tag" },
+                                                    aria_label: if is_active_filter {
+                                                        format!("Clear tag filter {tag}")
+                                                    } else {
+                                                        format!("Filter library by tag {tag}")
+                                                    },
                                                     onclick: move |_| {
                                                         on_tag_click.call(tag_to_filter.clone());
                                                     },
@@ -539,7 +543,7 @@ pub fn DetailView(
                                         button {
                                             class: "tag-add-button",
                                             r#type: "button",
-                                            title: "Add tag",
+                                            "data-tooltip": "Add tag",
                                             aria_label: "Add tag",
                                             onclick: move |_| {
                                                 tag_editor_is_open.set(true);
@@ -616,7 +620,8 @@ pub fn DetailView(
                         button {
                             class: "section-action-btn",
                             r#type: "button",
-                            title: if *description_is_editing.read() { "Close editor" } else { "Edit description" },
+                            "data-tooltip": if *description_is_editing.read() { "Close editor" } else { "Edit description" },
+                            "data-tooltip-align": "left",
                             aria_label: if *description_is_editing.read() { "Close description editor" } else { "Edit description" },
                             onmousedown: move |event: MouseEvent| {
                                 if *description_is_editing.read() {
@@ -690,7 +695,8 @@ pub fn DetailView(
                         button {
                             class: "section-action-btn",
                             r#type: "button",
-                            title: if *notes_is_editing.read() { "Close editor" } else { "Edit notes" },
+                            "data-tooltip": if *notes_is_editing.read() { "Close editor" } else { "Edit notes" },
+                            "data-tooltip-align": "left",
                             aria_label: if *notes_is_editing.read() { "Close notes editor" } else { "Edit notes" },
                             onmousedown: move |event: MouseEvent| {
                                 if *notes_is_editing.read() {
@@ -1143,7 +1149,8 @@ pub fn DetailView(
                         button {
                             class: "section-action-btn",
                             r#type: "button",
-                            title: if *add_session_open.read() { "Cancel adding session" } else { "Add play session" },
+                            "data-tooltip": if *add_session_open.read() { "Cancel adding session" } else { "Add play session" },
+                            "data-tooltip-align": "left",
                             aria_label: if *add_session_open.read() { "Cancel adding session" } else { "Add play session" },
                             onclick: move |_| {
                                 let next = !*add_session_open.read();
@@ -1241,7 +1248,8 @@ pub fn DetailView(
                                     button {
                                         class: "session-delete-button",
                                         r#type: "button",
-                                        title: "Delete session",
+                                        "data-tooltip": "Delete session",
+                                        "data-tooltip-align": "right",
                                         aria_label: "Delete session",
                                         onclick: move |_| {
                                             on_delete_play_session.call((vn.id, idx));
@@ -1296,7 +1304,8 @@ pub fn DetailView(
                                 button {
                                     class: "route-add-btn",
                                     r#type: "button",
-                                    title: "Add route",
+                                    "data-tooltip": "Add route",
+                                    "data-tooltip-align": "right",
                                     aria_label: "Add route",
                                     onclick: move |_| {
                                         try_submit_route(
@@ -1556,7 +1565,6 @@ pub fn DetailView(
                                         role: "menuitem",
                                         r#type: "button",
                                         disabled: !has_game_folder,
-                                        title: if has_game_folder { "" } else { "No game folder configured" },
                                         onclick: move |e| {
                                             e.stop_propagation();
                                             more_menu_open.set(false);
@@ -1780,7 +1788,6 @@ fn RouteItem(
                 } else {
                     format!("Mark {route_name} as completed")
                 },
-                title: if route.completed { "Mark as incomplete" } else { "Mark as completed" },
                 onchange: move |_| {
                     on_route_toggle.call((vn_id, route_name_for_toggle.clone()));
                 },
@@ -1788,7 +1795,8 @@ fn RouteItem(
             button {
                 class: "route-name-btn",
                 r#type: "button",
-                title: if is_active { "Clear active route" } else { "Set as active route" },
+                "data-tooltip": if is_active { "Clear active route" } else { "Set as active route" },
+                "data-tooltip-align": "left",
                 onclick: move |_| {
                     if is_active {
                         on_route_set_active.call((vn_id, None));
@@ -1804,7 +1812,8 @@ fn RouteItem(
             button {
                 class: "route-delete-button",
                 r#type: "button",
-                title: "Delete route",
+                "data-tooltip": "Delete route",
+                "data-tooltip-align": "right",
                 aria_label: "Delete route {route_name}",
                 onclick: move |_| {
                     on_route_delete.call((vn_id, route_name_for_delete.clone()));

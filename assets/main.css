@@ -1045,7 +1045,6 @@ label {
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
-  overflow: hidden;
   display: grid;
   place-items: center;
   color: var(--muted);
@@ -1063,6 +1062,7 @@ label {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  border-radius: calc(var(--radius-sm) - 1px);
 }
 
 .add-vn-thumb-empty {
@@ -4869,7 +4869,6 @@ label.checkbox-row {
   border-radius: var(--radius-sm);
   background: var(--bg-input);
   color: var(--muted);
-  overflow: hidden;
   cursor: pointer;
   display: grid;
   place-items: center;
@@ -4886,6 +4885,7 @@ label.checkbox-row {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  border-radius: calc(var(--radius-sm) - 1px);
 }
 
 .collection-fields-col {
