@@ -216,7 +216,14 @@ pub fn CollectionModal(
                         }
                         div { class: "collection-novel-list", role: "group", aria_label: "Select novels for collection",
                             if filtered_novels.is_empty() {
-                                p { class: "collection-novel-empty", "No matching novels." }
+                                p {
+                                    class: "collection-novel-empty",
+                                    if all_novels.is_empty() {
+                                        "No visual novels in library yet."
+                                    } else {
+                                        "No matching novels."
+                                    }
+                                }
                             } else {
                                 for (vn_id, vn_title) in filtered_novels {
                                     {

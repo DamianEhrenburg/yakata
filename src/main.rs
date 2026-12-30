@@ -133,7 +133,7 @@ fn extract_yakata_local_path(
 
 fn main() {
     let config = Config::new()
-        .with_custom_head(r#"<meta name="color-scheme" content="dark"><style>html,body{background-color:#0b0c10;margin:0;}.logo-image{max-width:140px;height:auto;}.app-frame{visibility:hidden;}</style>"#.to_string())
+        .with_custom_head(r#"<meta name="color-scheme" content="dark"><style>html,body{background-color:#0a080a;margin:0;}.logo-image{max-width:140px;height:auto;}.app-frame{visibility:hidden;}</style>"#.to_string())
         .with_asynchronous_custom_protocol("yakata", |_webview_id, request, responder| {
             let Some(path_str) = extract_yakata_local_path(&request) else {
                 responder.respond(build_http_response(
@@ -629,7 +629,7 @@ fn App() -> Element {
     use_hook(|| {
         let mut update_signal = update_state;
         spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
             if let Some(tag) = system::check_latest_github_release().await
                 && *update_signal.peek() == UpdateState::Idle
             {
@@ -1104,9 +1104,7 @@ fn App() -> Element {
                                         button {
                                             class: "sidebar-update-item",
                                             disabled: is_busy,
-                                            "data-tooltip": "Download and install {tag}",
-                                            "data-tooltip-pos": "top",
-                                            "data-tooltip-align": "left",
+                                            aria_label: "Download and install {tag}",
                                             onclick: move |_| {
                                                 start_release_install(
                                                     click_tag.clone(),
@@ -2721,16 +2719,15 @@ fn App() -> Element {
                                                         }
                                                     }
                                                 }
-                                                if let LibraryFilterMode::Collection(cid) = *active_shelf.read()
+                                                let mut shelf_sig = active_shelf;
+                                                let active_col = match *shelf_sig.peek() {
+                                                    LibraryFilterMode::Collection(cid) => Some(cid),
+                                                    _ => None,
+                                                };
+                                                if let Some(cid) = active_col
                                                     && !settings.read().collections.iter().any(|c| c.id == cid)
                                                 {
-                                                    apply_shelf_selection(
-                                                        LibraryFilterMode::All,
-                                                        current_view,
-                                                        active_shelf,
-                                                        settings,
-                                                    );
-                                                    settings_dirty = false;
+                                                    shelf_sig.set(LibraryFilterMode::All);
                                                 }
                                                 if settings_dirty {
                                                     save_settings_or_log(&settings);
@@ -3258,7 +3255,11 @@ fn build_library_entries(
                     .copied()
                     .filter(|m| col.vn_ids.contains(&m.id))
                     .collect();
-                let (cover_path, cover_url, effective_nsfw) = if let Some(ref cp) = col.cover_path {
+                let custom_cover = col
+                    .cover_path
+                    .as_ref()
+                    .filter(|p| std::path::Path::new(p.as_str()).is_file());
+                let (cover_path, cover_url, effective_nsfw) = if let Some(cp) = custom_cover {
                     (Some(cp.clone()), None, false)
                 } else if let Some(first) = members.first() {
                     (
@@ -3737,6 +3738,17 @@ fn start_release_install(
         .await
         {
             Ok(verified) => {
+                if !running_vn_ids.read().is_empty() {
+                    if let Some(dir) = verified.file_path.parent() {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    update_state.set(UpdateState::Available(tag));
+                    notification.set(Some(AppNotification {
+                        level: NotificationLevel::Warning,
+                        message: "Close running visual novels before updating Yakata".to_string(),
+                    }));
+                    return;
+                }
                 update_state.set(UpdateState::Installing(tag.clone()));
                 flush_save_jobs();
                 match updater::launch_verified_update(&verified) {

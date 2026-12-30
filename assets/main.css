@@ -67,9 +67,9 @@
 
   --titlebar-height: 32px;
 
-  --spoiler: rgba(148, 163, 184, 0.62);
-  --spoiler-text: rgba(148, 163, 184, 0.45);
-  --spoiler-revealed: rgba(148, 163, 184, 0.18);
+  --spoiler: rgba(218, 212, 220, 0.56);
+  --spoiler-text: rgba(218, 212, 220, 0.42);
+  --spoiler-revealed: rgba(218, 212, 220, 0.15);
 
   --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-display: "Cormorant Garamond", Georgia, serif;
@@ -890,7 +890,7 @@ label {
   display: grid;
   place-items: center;
   padding: var(--space-5);
-  background: rgba(6, 7, 10, 0.84);
+  background: rgba(8, 5, 7, 0.84);
   backdrop-filter: blur(4px);
   overscroll-behavior: contain;
 }
@@ -1063,6 +1063,7 @@ label {
   height: 100%;
   object-fit: cover;
   border-radius: calc(var(--radius-sm) - 1px);
+  clip-path: inset(0 round calc(var(--radius-sm) - 1px));
 }
 
 .add-vn-thumb-empty {
@@ -3109,8 +3110,8 @@ select option {
   gap: 24px;
   background: radial-gradient(
     ellipse at 50% 42%,
-    rgba(8, 9, 13, 0.68) 0%,
-    rgba(8, 9, 13, 0.42) 60%,
+    rgba(12, 8, 10, 0.68) 0%,
+    rgba(12, 8, 10, 0.42) 60%,
     transparent 86%
   );
   text-shadow: 0 1px 10px rgba(0, 0, 0, 0.65);
@@ -4043,8 +4044,8 @@ label.checkbox-row {
   padding: 64px 36px;
   background: radial-gradient(
     ellipse at center,
-    rgba(11, 12, 16, 0.85) 0%,
-    rgba(11, 12, 16, 0.45) 55%,
+    color-mix(in oklab, var(--bg-panel-solid) 86%, transparent) 0%,
+    color-mix(in oklab, var(--bg-panel-solid) 46%, transparent) 55%,
     transparent 80%
   );
   border: none;
@@ -4590,6 +4591,24 @@ label.checkbox-row {
   background: color-mix(in oklab, var(--accent) 16%, var(--bg-card-surface));
 }
 
+@media (max-width: 1220px) {
+  .vn-list-row {
+    grid-template-columns: 34px minmax(0, 1fr) 88px 56px 40px 26px;
+    gap: 10px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .vn-list-row {
+    grid-template-columns: 34px minmax(0, 1fr) 84px 40px 26px;
+    gap: 8px;
+  }
+
+  .vn-list-playtime {
+    display: none;
+  }
+}
+
 .vn-list-thumb {
   position: relative;
   width: 34px;
@@ -4886,6 +4905,7 @@ label.checkbox-row {
   height: 100%;
   object-fit: cover;
   border-radius: calc(var(--radius-sm) - 1px);
+  clip-path: inset(0 round calc(var(--radius-sm) - 1px));
 }
 
 .collection-fields-col {
@@ -5324,6 +5344,13 @@ label.checkbox-row {
 .app-frame.translucent-panels .topbar-add-button:hover,
 .app-frame.translucent-panels .topbar-sort-direction-btn:hover:not(:disabled) {
   background: color-mix(in oklab, var(--accent) 26%, color-mix(in oklab, var(--bg-input) 46%, transparent));
+  border-color: var(--accent);
+}
+
+.app-frame.translucent-panels .library-topbar .dropdown-trigger:hover,
+.app-frame.translucent-panels .library-topbar .search-input:focus,
+.app-frame.translucent-panels .setting-text-input:focus {
+  border-color: var(--accent-focus-ring);
 }
 
 .app-frame.translucent-panels .detail-cover-stage {

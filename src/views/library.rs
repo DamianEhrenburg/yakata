@@ -581,6 +581,15 @@ pub fn LibraryView(
         }),
         ContextMenuTarget::Novel(_) => None,
     });
+    let context_target_missing =
+        active_menu.is_some() && novel_context_target.is_none() && collection_context_target.is_none();
+    use_effect(use_reactive!(|(context_target_missing,)| {
+        if context_target_missing {
+            context_menu.set(None);
+            collections_submenu_open.set(false);
+            confirm_delete_col.set(false);
+        }
+    }));
 
     let after_window_novel_id = entries[render_end..]
         .iter()
@@ -1275,6 +1284,12 @@ pub fn LibraryView(
                             onkeydown: move |evt| {
                                 if evt.key() == Key::Escape {
                                     evt.stop_propagation();
+                                    context_menu.set(None);
+                                    confirm_delete_col.set(false);
+                                } else if evt.code() == Code::KeyF
+                                    && (evt.modifiers().contains(Modifiers::CONTROL)
+                                        || evt.modifiers().contains(Modifiers::META))
+                                {
                                     context_menu.set(None);
                                     confirm_delete_col.set(false);
                                 }
